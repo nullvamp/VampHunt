@@ -1,6 +1,13 @@
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 #[derive(Serialize)]
 pub struct TimelineEvent {
@@ -17,7 +24,7 @@ pub struct TimelineEvent {
     source_table: String,
     source_row_id: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct EventFilter {
     search: String,
     artifact_type: Vec<String>,
@@ -69,7 +76,7 @@ pub struct SourceRecord {
     pub(crate) fields: BTreeMap<String, serde_json::Value>,
 }
 
-fn database(case_path: &str) -> Result<Connection, String> {
+pub(crate) fn database(case_path: &str) -> Result<Connection, String> {
     let root = Path::new(case_path)
         .canonicalize()
         .map_err(|_| "Open a valid case first.".to_string())?;
@@ -93,7 +100,6 @@ fn database(case_path: &str) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
 pub fn investigation_overview(case_path: String) -> Result<InvestigationOverview, String> {
     let db = database(&case_path)?;
     Ok(InvestigationOverview {
@@ -109,7 +115,6 @@ pub fn investigation_overview(case_path: String) -> Result<InvestigationOverview
     })
 }
 
-#[tauri::command]
 pub fn timeline_events(
     case_path: String,
     search: String,
@@ -118,7 +123,7 @@ pub fn timeline_events(
     let db = database(&case_path)?;
     let pattern = format!("%{}%", search);
     let max = limit.clamp(1, 2000) as i64;
-    let mut stmt=db.prepare("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 ORDER BY timestamp_utc IS NULL,timestamp_utc DESC LIMIT ?3").map_err(|e|e.to_string())?;
+    let mut stmt=db.prepare("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 ORDER BY timestamp_utc DESC,id DESC LIMIT ?3").map_err(|e|e.to_string())?;
     let result = stmt
         .query_map(params![search, pattern, max], |r| {
             Ok(TimelineEvent {
@@ -142,9 +147,16 @@ pub fn timeline_events(
     result
 }
 
-#[tauri::command]
-pub fn explore_events(case_path: String, filter: EventFilter) -> Result<EventPage, String> {
-    let db = database(&case_path)?;
+pub fn explore_events(
+    case_path: String,
+    filter: EventFilter,
+    cancelled: Arc<AtomicBool>,
+) -> Result<EventPage, String> {
+    let mut connection = database(&case_path)?;
+    connection.progress_handler(10_000, Some(move || cancelled.load(Ordering::Relaxed)));
+    // A parser may commit while this page is loading. Keep count and rows on
+    // the same snapshot and release the read transaction when the page returns.
+    let db = connection.transaction().map_err(|e| e.to_string())?;
     let page_size = filter.page_size.clamp(25, 500);
     let page = filter.page;
     let mut clauses = Vec::<String>::new();
@@ -190,10 +202,21 @@ pub fn explore_events(case_path: String, filter: EventFilter) -> Result<EventPag
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY timestamp_utc IS NULL,timestamp_utc DESC,id DESC LIMIT ? OFFSET ?");
+    let offset = page.saturating_mul(page_size);
+    if offset >= total as usize {
+        return Ok(EventPage {
+            rows: Vec::new(),
+            total,
+            page,
+            page_size,
+        });
+    }
+    // DESC already puts NULL dates last. The extra IS NULL sort key forced a
+    // full scan and temporary sort instead of a reverse idx_events_time walk.
+    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY timestamp_utc DESC,id DESC LIMIT ? OFFSET ?");
     let mut query_values = values;
     query_values.push(page_size.to_string());
-    query_values.push((page * page_size).to_string());
+    query_values.push(offset.to_string());
     let mut stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(query_values.iter()), |r| {
@@ -240,7 +263,6 @@ fn distinct_values(db: &Connection, column: &str, limit: usize) -> Result<Vec<St
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
 pub fn event_filter_options(case_path: String) -> Result<EventFilterOptions, String> {
     let db = database(&case_path)?;
     Ok(EventFilterOptions {
@@ -251,7 +273,6 @@ pub fn event_filter_options(case_path: String) -> Result<EventFilterOptions, Str
     })
 }
 
-#[tauri::command]
 pub fn relationship_edges(case_path: String, limit: usize) -> Result<Vec<Relationship>, String> {
     let db = database(&case_path)?;
     let mut stmt=db.prepare("SELECT source_type,source_value,target_type,target_value,relation,event_count,first_seen,last_seen FROM relationships ORDER BY event_count DESC LIMIT ?1").map_err(|e|e.to_string())?;
@@ -292,7 +313,6 @@ fn allowed_source_table(table: &str) -> bool {
     )
 }
 
-#[tauri::command]
 pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRecord, String> {
     let root = Path::new(&case_path)
         .canonicalize()
@@ -352,6 +372,51 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explorer_pages_stay_stable_and_search_cancellation_is_read_only() {
+        let root = std::env::temp_dir().join(format!("vamphunt-pages-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("DATABASE")).unwrap();
+        let db = Connection::open(root.join("DATABASE/vamphunt.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE events(id INTEGER PRIMARY KEY,timestamp_utc TEXT,artifact_type TEXT,
+             event_type TEXT,host TEXT,user TEXT,path TEXT,process TEXT,summary TEXT,
+             source_database TEXT,source_table TEXT,source_row_id TEXT);
+             CREATE INDEX idx_events_time ON events(timestamp_utc);
+             WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<5000)
+             INSERT INTO events SELECT i, CASE WHEN i<=50 THEN '2026-12-19' END,
+             'evtx','login',CASE WHEN i<10 THEN 'alpha' ELSE 'beta' END,NULL,NULL,NULL,
+             'login event','example.db','evtx_events',i FROM rows;",
+        )
+        .unwrap();
+        let read = |page, search: &str, host: Vec<String>, stop| {
+            explore_events(
+                root.display().to_string(),
+                EventFilter {
+                    page,
+                    page_size: 25,
+                    search: search.into(),
+                    host,
+                    ..Default::default()
+                },
+                Arc::new(AtomicBool::new(stop)),
+            )
+        };
+        let first = read(0, "", vec![], false).unwrap();
+        assert_eq!(first.total, 5000);
+        assert_eq!(first.rows[0].id, 50);
+        assert_eq!(read(1, "", vec![], false).unwrap().rows[0].id, 25);
+        assert_eq!(read(2, "", vec![], false).unwrap().rows[0].id, 5000);
+        assert_eq!(
+            read(0, "login", vec!["alpha".into()], false).unwrap().total,
+            9
+        );
+        assert!(read(0, "missing", vec![], true).is_err());
+        assert_eq!(read(0, "missing", vec![], false).unwrap().total, 0);
+        assert_eq!(read(0, "", vec![], false).unwrap().total, 5000);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn source_tables_are_restricted() {
         assert!(allowed_source_table("evtx_events"));

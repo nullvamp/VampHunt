@@ -432,20 +432,31 @@ mod tests {
             "Examiner".into(),
         )
         .unwrap();
-        fs::write(
-            Path::new(&case.path).join("EVIDENCE/sample.bin"),
-            b"evidence",
-        )
-        .unwrap();
+        let collection = Path::new(&case.path).join("EVIDENCE/collection");
+        fs::create_dir(&collection).unwrap();
+        fs::write(collection.join("sample.pf"), b"evidence").unwrap();
+        let path = collection.display().to_string();
+        let inventory = crate::evidence::inventory_evidence_blocking(path.clone()).unwrap();
+        crate::evidence::save_inventory(&case.path, &path, &inventory).unwrap();
         let archive = export_case_blocking(case.path, backups.display().to_string()).unwrap();
         assert_eq!(archive.sha256.len(), 64);
         let imported = import_case_blocking(archive.path, restored.display().to_string()).unwrap();
         assert_eq!(imported.id, case.id);
         assert_eq!(
-            fs::read(Path::new(&imported.path).join("EVIDENCE/sample.bin")).unwrap(),
+            fs::read(Path::new(&imported.path).join("EVIDENCE/collection/sample.pf")).unwrap(),
             b"evidence"
         );
         assert!(Path::new(&imported.path).join("AUDIT").is_dir());
+        let folder = Path::new(&imported.path);
+        fs::rename(folder.join("EVIDENCE"), folder.join("offline")).unwrap();
+        let saved = crate::evidence::restore_evidence_blocking(imported.path.clone())
+            .unwrap()
+            .unwrap();
+        let expected = folder.join("EVIDENCE/collection/sample.pf");
+        assert_eq!(
+            Path::new(&saved.inventory.unwrap().artifacts[0].path),
+            expected
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

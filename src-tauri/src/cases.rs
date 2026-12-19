@@ -32,7 +32,6 @@ fn slug(value: &str) -> String {
     result.chars().take(40).collect()
 }
 
-#[tauri::command]
 pub fn create_case(
     base_path: String,
     name: String,
@@ -84,13 +83,17 @@ pub fn create_case(
     Ok(summary)
 }
 
-#[tauri::command]
 pub fn open_case(case_path: String) -> Result<CaseSummary, String> {
     let path = Path::new(case_path.trim()).join("case.json");
-    let data = fs::read(path).map_err(|_| "This folder is not a VampHunt case.".to_string())?;
+    let data = fs::read(&path).map_err(|_| "This folder is not a VampHunt case.".to_string())?;
     let mut summary: CaseSummary =
         serde_json::from_slice(&data).map_err(|e| format!("The case record is invalid: {e}"))?;
-    summary.path = crate::paths::readable(&summary.path);
+    // A copied or moved investigation must use the folder the analyst opened.
+    let root = path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or("The selected case directory is unavailable.")?;
+    summary.path = crate::paths::display(&root);
     Ok(summary)
 }
 

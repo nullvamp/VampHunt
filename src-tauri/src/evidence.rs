@@ -1,34 +1,39 @@
 use chrono::Utc;
 use rayon::iter::{ParallelBridge, ParallelIterator};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
     io::{BufReader, BufWriter, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use walkdir::WalkDir;
 
 const MAX_RETURNED_ARTIFACTS: usize = 10_000;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EvidenceInventory {
+    #[serde(default)]
+    pub(crate) profile: crate::platform::EvidenceProfile,
     pub(crate) files: u64,
     pub(crate) bytes: u64,
+    has_readable_evidence: bool,
     pub(crate) detected: BTreeMap<String, u64>,
     pub(crate) artifacts: Vec<DiscoveredArtifact>,
     pub(crate) truncated: bool,
     pub(crate) unreadable: u64,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    save_warning: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DiscoveredArtifact {
     pub(crate) path: String,
     pub(crate) kind: String,
     pub(crate) parser: String,
     pub(crate) size: u64,
-    pub(crate) confidence: &'static str,
+    pub(crate) confidence: String,
 }
 
 #[derive(Serialize)]
@@ -195,7 +200,7 @@ pub async fn import_evidence(
         .map_err(|e| format!("Evidence import stopped unexpectedly: {e}"))?
 }
 
-fn read_header(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_header(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;
     let mut buffer = [0_u8; 512];
     let count = file.read(&mut buffer)?;
@@ -278,8 +283,10 @@ fn parser_for(kind: &str) -> &'static str {
 }
 
 fn merge_inventory(mut left: EvidenceInventory, right: EvidenceInventory) -> EvidenceInventory {
+    left.profile.merge(right.profile);
     left.files += right.files;
     left.bytes += right.bytes;
+    left.has_readable_evidence |= right.has_readable_evidence;
     left.unreadable += right.unreadable;
     left.truncated |= right.truncated;
     for (kind, count) in right.detected {
@@ -295,16 +302,19 @@ fn merge_inventory(mut left: EvidenceInventory, right: EvidenceInventory) -> Evi
 
 fn empty_inventory() -> EvidenceInventory {
     EvidenceInventory {
+        profile: Default::default(),
         files: 0,
         bytes: 0,
+        has_readable_evidence: false,
         detected: BTreeMap::new(),
         artifacts: Vec::new(),
         truncated: false,
         unreadable: 0,
+        save_warning: None,
     }
 }
 
-fn inventory_entry(entry: walkdir::DirEntry) -> EvidenceInventory {
+fn inventory_entry(root: &Path, entry: walkdir::DirEntry) -> EvidenceInventory {
     let mut result = empty_inventory();
     if !entry.file_type().is_file() {
         return result;
@@ -319,6 +329,12 @@ fn inventory_entry(entry: walkdir::DirEntry) -> EvidenceInventory {
         result.unreadable = 1;
         return result;
     };
+    // An empty import still writes a manifest. Keep the inventory counts
+    // intact without treating the application's own metadata as evidence.
+    result.has_readable_evidence = entry.file_name() != "evidence-import.json";
+    if let Ok(relative) = entry.path().strip_prefix(root) {
+        result.profile.observe(relative, &header);
+    }
     let Some(kind) = artifact_type(entry.path(), &header) else {
         return result;
     };
@@ -332,7 +348,8 @@ fn inventory_entry(entry: walkdir::DirEntry) -> EvidenceInventory {
             "filename"
         } else {
             "verified"
-        },
+        }
+        .to_owned(),
     });
     if kind == "Registry Hives"
         && entry
@@ -346,7 +363,7 @@ fn inventory_entry(entry: walkdir::DirEntry) -> EvidenceInventory {
             kind: "Shimcache".to_owned(),
             parser: "shimcache-hive".to_owned(),
             size: metadata.len(),
-            confidence: "verified",
+            confidence: "verified".to_owned(),
         });
     }
     result
@@ -362,7 +379,7 @@ pub(crate) fn inventory_evidence_blocking(case_path: String) -> Result<EvidenceI
         .into_iter()
         .par_bridge()
         .map(|entry| match entry {
-            Ok(entry) => inventory_entry(entry),
+            Ok(entry) => inventory_entry(root, entry),
             Err(_) => {
                 let mut result = empty_inventory();
                 result.unreadable = 1;
@@ -370,6 +387,8 @@ pub(crate) fn inventory_evidence_blocking(case_path: String) -> Result<EvidenceI
             }
         })
         .reduce(empty_inventory, merge_inventory);
+    result.profile.unreadable = result.unreadable;
+    result.profile.finish();
     result.artifacts.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
@@ -378,11 +397,200 @@ pub(crate) fn inventory_evidence_blocking(case_path: String) -> Result<EvidenceI
     Ok(result)
 }
 
+// Keep discovery metadata with the case. Paths are relative so a backup can
+// be restored on another machine without touching the original collection.
+const INVENTORY_FILE: &str = "evidence-inventory.json";
+
+#[derive(Serialize, Deserialize)]
+struct SavedInventory {
+    case_id: String,
+    directory: PathBuf,
+    inventory: EvidenceInventory,
+}
+
+#[derive(Serialize)]
+pub struct RestoredEvidence {
+    path: String,
+    available: bool,
+    pub(crate) inventory: Option<EvidenceInventory>,
+}
+
+impl RestoredEvidence {
+    fn from_directory(directory: &Path, inventory: Option<EvidenceInventory>) -> Self {
+        // Keep saved progress even when the drive is offline. Only check the
+        // directory itself here. Checking individual files is an explicit action.
+        let available = directory.canonicalize().is_ok_and(|path| {
+            path == directory
+                && fs::read_dir(path).is_ok_and(|mut entries| matches!(entries.next(), Some(Ok(_))))
+        });
+        Self {
+            path: crate::paths::display(directory),
+            available,
+            inventory,
+        }
+    }
+}
+
+fn audit_directory(root: &Path) -> Result<PathBuf, String> {
+    let audit = root.join("AUDIT");
+    let resolved = audit.canonicalize().map_err(|e| e.to_string())?;
+    if resolved != audit {
+        return Err("The audit directory points outside its expected location.".into());
+    }
+    Ok(audit)
+}
+
+pub(crate) fn save_inventory(
+    case_path: &str,
+    path: &str,
+    result: &EvidenceInventory,
+) -> Result<(), String> {
+    if !result.has_readable_evidence {
+        return Ok(());
+    }
+    let case = crate::cases::open_case(case_path.into())?;
+    let root = Path::new(&case.path)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let audit = audit_directory(&root)?;
+    let directory = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
+    let relative = directory
+        .strip_prefix(root.join("EVIDENCE"))
+        .map_err(|_| "Evidence must belong to the selected case.")?;
+    let mut inventory = result.clone();
+    for item in &mut inventory.artifacts {
+        let subpath = Path::new(&item.path)
+            .strip_prefix(path)
+            .map_err(|_| "Artifact is outside the selected evidence directory.")?;
+        item.path = crate::paths::display(subpath);
+    }
+    let bytes = serde_json::to_vec(&SavedInventory {
+        case_id: case.id,
+        directory: relative.into(),
+        inventory,
+    })
+    .map_err(|e| e.to_string())?;
+    // Replace only after a complete write. A failed refresh preserves the
+    // last successful discovery, even if the app is closed mid-write.
+    let temp = audit.join(format!(
+        ".inventory-{}-{}.tmp",
+        std::process::id(),
+        Utc::now().timestamp_micros()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    written
+        .and_then(|_| fs::rename(&temp, audit.join(INVENTORY_FILE)))
+        .map_err(|e| {
+            let _ = fs::remove_file(&temp);
+            e.to_string()
+        })
+}
+
+fn relative_path(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+}
+
+pub(crate) fn restore_evidence_blocking(
+    case_path: String,
+) -> Result<Option<RestoredEvidence>, String> {
+    let case = crate::cases::open_case(case_path)?;
+    let root = Path::new(&case.path)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let evidence = root.join("EVIDENCE");
+    let audit = audit_directory(&root)?;
+    let cache = audit.join(INVENTORY_FILE);
+    if fs::symlink_metadata(&cache).is_ok_and(|m| m.is_file()) {
+        let bytes = fs::read(cache).map_err(|e| e.to_string())?;
+        let saved: SavedInventory = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if saved.case_id != case.id
+            || !saved.inventory.has_readable_evidence
+            || !relative_path(&saved.directory)
+        {
+            return Err("Invalid evidence inventory for this case.".into());
+        }
+        let directory = evidence.join(saved.directory);
+        let mut inventory = saved.inventory;
+        for item in &mut inventory.artifacts {
+            if !relative_path(Path::new(&item.path)) {
+                return Err("Invalid artifact path in the saved inventory.".into());
+            }
+            item.path = crate::paths::display(&directory.join(&item.path));
+        }
+        return Ok(Some(RestoredEvidence::from_directory(
+            &directory,
+            Some(inventory),
+        )));
+    }
+
+    // Older versions recorded a successful, hashed import but no artifact list.
+    #[derive(Deserialize)]
+    struct ImportRecord {
+        files: u64,
+        destination: PathBuf,
+    }
+    let mut imports = Vec::new();
+    for entry in fs::read_dir(audit).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("evidence-import-")
+            && name.ends_with(".json")
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            imports.push(entry.path());
+        }
+    }
+    imports.sort_unstable();
+    for path in imports.into_iter().rev() {
+        let Ok(file) = fs::File::open(path) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_reader::<_, ImportRecord>(BufReader::new(file)) else {
+            continue;
+        };
+        if record.files > 0 {
+            if let Some(folder) = record.destination.file_name() {
+                return Ok(Some(RestoredEvidence::from_directory(
+                    &evidence.join(folder),
+                    None,
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 #[tauri::command]
-pub async fn inventory_evidence(case_path: String) -> Result<EvidenceInventory, String> {
-    tauri::async_runtime::spawn_blocking(move || inventory_evidence_blocking(case_path))
+pub async fn restore_evidence(case_path: String) -> Result<Option<RestoredEvidence>, String> {
+    tauri::async_runtime::spawn_blocking(move || restore_evidence_blocking(case_path))
         .await
-        .map_err(|error| format!("Evidence discovery stopped unexpectedly: {error}"))?
+        .map_err(|error| format!("Could not restore discovery results: {error}"))?
+}
+
+#[tauri::command]
+pub async fn inventory_evidence(
+    case_path: String,
+    investigation_path: Option<String>,
+) -> Result<EvidenceInventory, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = inventory_evidence_blocking(case_path.clone())?;
+        if let Some(root) = investigation_path {
+            if let Err(error) = save_inventory(&root, &case_path, &result) {
+                result.save_warning = Some(format!("Could not save the inventory: {error}"));
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|error| format!("Evidence discovery stopped unexpectedly: {error}"))?
 }
 
 #[cfg(test)]
@@ -419,6 +627,12 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("SYSTEM"), b"regf").unwrap();
         let inventory = inventory_evidence_blocking(root.display().to_string()).unwrap();
+        assert_eq!(inventory.profile.system, crate::platform::System::Windows);
+        let mut legacy = serde_json::to_value(&inventory).unwrap();
+        legacy.as_object_mut().unwrap().remove("profile");
+        let restored: EvidenceInventory = serde_json::from_value(legacy).unwrap();
+        assert!(restored.has_readable_evidence);
+        assert_eq!(restored.profile.system, crate::platform::System::Unknown);
         assert!(inventory
             .artifacts
             .iter()
@@ -431,15 +645,73 @@ mod tests {
     }
 
     #[test]
+    fn manifest_alone_is_not_readable_evidence() {
+        let root = std::env::temp_dir().join(format!("vamphunt-empty-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("evidence-import.json"), b"{}").unwrap();
+        let inventory = inventory_evidence_blocking(root.display().to_string()).unwrap();
+        assert_eq!(inventory.files, 1);
+        assert!(!inventory.has_readable_evidence);
+        fs::write(root.join("sample.bin"), b"collected data").unwrap();
+        let inventory = inventory_evidence_blocking(root.display().to_string()).unwrap();
+        assert!(inventory.has_readable_evidence);
+        fs::remove_file(root.join("sample.bin")).unwrap();
+        fs::remove_file(root.join("evidence-import.json")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_survives_moving_a_case_and_an_empty_refresh() {
+        let base = std::env::temp_dir().join(format!("vamphunt-discovery-{}", std::process::id()));
+        let case =
+            crate::cases::create_case(base.display().to_string(), "Saved".into(), "Analyst".into())
+                .unwrap();
+        assert!(restore_evidence_blocking(case.path.clone())
+            .unwrap()
+            .is_none());
+        let evidence = Path::new(&case.path).join("EVIDENCE");
+        let path = evidence.display().to_string();
+        fs::write(evidence.join("SYSTEM"), b"regf").unwrap();
+        let result = inventory_evidence_blocking(path.clone()).unwrap();
+        save_inventory(&case.path, &path, &result).unwrap();
+        save_inventory(&case.path, &path, &result).unwrap();
+        fs::remove_file(evidence.join("SYSTEM")).unwrap();
+        let empty = inventory_evidence_blocking(path.clone()).unwrap();
+        save_inventory(&case.path, &path, &empty).unwrap();
+        let moved = base.join("moved");
+        fs::rename(&case.path, &moved).unwrap();
+        let new_path = moved.display().to_string();
+        let saved = restore_evidence_blocking(new_path.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(Path::new(&saved.path), moved.join("EVIDENCE"));
+        assert!(!saved.available);
+        let inventory = saved.inventory.unwrap();
+        assert_eq!(inventory.profile.system, crate::platform::System::Windows);
+        let artifacts = inventory.artifacts;
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(Path::new(&artifacts[0].path), moved.join("EVIDENCE/SYSTEM"));
+        let file = moved.join("AUDIT").join(INVENTORY_FILE);
+        let mut bad: SavedInventory = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        bad.inventory.artifacts[0].path = "../outside".into();
+        fs::write(file, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(restore_evidence_blocking(new_path).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn imports_evidence_into_case_and_records_hash() {
         let base = std::env::temp_dir().join(format!("vamphunt-import-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let case = base.join("case");
+        let summary = crate::cases::create_case(
+            base.display().to_string(),
+            "Legacy".into(),
+            "Analyst".into(),
+        )
+        .unwrap();
+        let case = Path::new(&summary.path);
         let source = base.join("source");
-        fs::create_dir_all(case.join("EVIDENCE")).unwrap();
-        fs::create_dir(case.join("AUDIT")).unwrap();
         fs::create_dir(&source).unwrap();
-        fs::write(case.join("case.json"), "{}").unwrap();
         fs::write(source.join("sample.bin"), b"preserved evidence").unwrap();
         let imported =
             import_evidence_blocking(case.display().to_string(), source.display().to_string())
@@ -449,6 +721,17 @@ mod tests {
         let manifest = fs::read_to_string(imported.manifest).unwrap();
         assert!(manifest.contains("sha256"));
         assert!(manifest.contains("sample.bin"));
+        assert!(
+            restore_evidence_blocking(summary.path.clone())
+                .unwrap()
+                .unwrap()
+                .available
+        );
+        fs::rename(case.join("EVIDENCE"), case.join("offline")).unwrap();
+        let previous = restore_evidence_blocking(summary.path).unwrap().unwrap();
+        assert_eq!(previous.path, imported.path);
+        assert!(!previous.available);
+        assert!(previous.inventory.is_none());
         fs::remove_dir_all(base).unwrap();
     }
 }

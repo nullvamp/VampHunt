@@ -1,48 +1,75 @@
 mod archive;
+mod background;
 mod cases;
 mod detections;
 mod evidence;
 mod findings;
 mod investigation;
 mod jobs;
+mod leads;
 mod normalize;
 mod parsers;
 mod paths;
+mod platform;
 mod reports;
+mod updates;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if updates::portable::apply_if_requested() {
+        return;
+    }
     tauri::Builder::default()
+        .manage(background::EventSearch::default())
+        .manage(background::LeadSearch::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            updates::update_inventory,
+            updates::check_updates,
+            updates::install_update,
+            updates::show_release,
+            updates::portable::restart_update,
+            updates::portable::resume_update,
+            updates::portable::update_ready,
+            updates::kev::kev_overview,
             evidence::inventory_evidence,
+            evidence::restore_evidence,
             evidence::import_evidence,
-            cases::create_case,
-            cases::open_case,
+            background::create_case,
+            background::open_case,
             cases::delete_case,
-            detections::detection_status,
+            background::detection_status,
+            background::open_rule_directory,
+            background::evidence_profile,
             detections::run_yara_scan,
             detections::run_detection_scan,
-            detections::list_detection_leads,
+            background::list_detection_leads,
+            background::detection_counts,
+            background::detection_page,
+            background::cancel_detection_search,
+            background::detection_source,
             archive::export_case,
             archive::import_case,
             jobs::run_parser,
-            jobs::cancel_parser,
-            jobs::list_parser_jobs,
+            background::cancel_parser,
+            background::list_parser_jobs,
             parsers::parser_capabilities,
             parsers::locate_vamparser,
-            investigation::investigation_overview,
-            investigation::timeline_events,
-            investigation::explore_events,
-            investigation::event_filter_options,
-            investigation::relationship_edges,
-            investigation::event_source_record,
-            findings::create_finding,
-            findings::list_findings,
-            findings::update_finding_status,
-            reports::generate_html_report,
-            reports::export_timeline_csv,
-            reports::list_generated_reports,
+            parsers::vamparser_status,
+            parsers::install_vamparser,
+            background::investigation_overview,
+            background::timeline_events,
+            background::explore_events,
+            background::cancel_event_search,
+            background::event_filter_options,
+            background::relationship_edges,
+            background::event_source_record,
+            background::create_finding,
+            background::list_findings,
+            background::update_finding_status,
+            background::generate_html_report,
+            background::export_timeline_csv,
+            background::list_generated_reports,
             reports::open_generated_report,
             reports::reveal_generated_report,
             reports::delete_generated_report
@@ -174,7 +201,8 @@ mod workflow_tests {
         )
         .unwrap();
         findings::update_finding_status(case.path.clone(), finding, "Confirmed".into()).unwrap();
-        let report = reports::generate_html_report(case.path.clone(), vec![], vec![]).unwrap();
+        let report =
+            reports::generate_html_report(case.path.clone(), vec![], vec![], None).unwrap();
         let html = fs::read_to_string(report).unwrap();
         assert!(html.contains("Verified program execution"));
         assert!(html.contains("prefetch_data"));

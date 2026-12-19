@@ -104,7 +104,7 @@ fn insert_source_lead(
         &rule.title,
         &rule.severity,
         target,
-        "VampHunt artifact correlation rules",
+        rule.folder.as_deref().unwrap_or("VampHunt artifact correlation rules"),
         &json!({
             "description": rule.description,
             "evidence": evidence,

@@ -1,6 +1,6 @@
 {
     "schema":  1,
-    "installed_utc":  "2026-09-03T08:38:01.1670831Z",
+    "installed_utc":  "2026-10-06T08:25:47.2531023Z",
     "policy":  "Pinned community sources; medium and higher matches require analyst review.",
     "sources":  [
                     {
@@ -14,50 +14,50 @@
                     {
                         "name":  "yara-core",
                         "repository":  "https://github.com/YARAHQ/yara-forge",
-                        "release":  "20260830",
+                        "release":  "20261004",
                         "asset":  "yara-forge-rules-core.zip",
-                        "url":  "https://github.com/YARAHQ/yara-forge/releases/download/20260830/yara-forge-rules-core.zip",
-                        "sha256":  "74917bc7f0e6c44c1ae1bec9c93fbb7de509a3f5c33184a40272840a91a6d3b4"
+                        "url":  "https://github.com/YARAHQ/yara-forge/releases/download/20261004/yara-forge-rules-core.zip",
+                        "sha256":  "0b548dff76139b7a041d20923ccfddfa614db6b6ee8710c181ff037a753ffe69"
                     },
                     {
                         "name":  "yara-x-engine",
                         "repository":  "https://github.com/VirusTotal/yara-x",
-                        "release":  "v1.20.0",
-                        "asset":  "yara-x-v1.20.0-x86_64-pc-windows-msvc.zip",
-                        "url":  "https://github.com/VirusTotal/yara-x/releases/download/v1.20.0/yara-x-v1.20.0-x86_64-pc-windows-msvc.zip",
-                        "sha256":  "b1e2840bac593aea353d2b2b341f5a862c9d61c0c406d9abbbad9e1fa35163a1"
+                        "release":  "v1.21.0",
+                        "asset":  "yara-x-v1.21.0-x86_64-pc-windows-msvc.zip",
+                        "url":  "https://github.com/VirusTotal/yara-x/releases/download/v1.21.0/yara-x-v1.21.0-x86_64-pc-windows-msvc.zip",
+                        "sha256":  "0e2fc4d2f64df3eaa22129ad5bd074c968a5d80766ddec6183b73175e5c9da25"
                     },
                     {
                         "name":  "hayabusa-engine",
                         "repository":  "https://github.com/Yamato-Security/hayabusa",
-                        "release":  "v4.0.0",
-                        "asset":  "hayabusa-4.0.0-win-x64.zip",
-                        "url":  "https://github.com/Yamato-Security/hayabusa/releases/download/v4.0.0/hayabusa-4.0.0-win-x64.zip",
-                        "sha256":  "6e173c9fd1fa8ee4d95931ea1e1997723330c4779f4f83a96dcd3f1b00d31ff5"
+                        "release":  "v4.1.0",
+                        "asset":  "hayabusa-4.1.0-win-x64.zip",
+                        "url":  "https://github.com/Yamato-Security/hayabusa/releases/download/v4.1.0/hayabusa-4.1.0-win-x64.zip",
+                        "sha256":  "4d304cc5baaa750ed08cc24b7b89c58ea058740c7e344502d7b82554637543a8"
                     },
                     {
                         "name":  "hayabusa-rules",
                         "repository":  "https://github.com/Yamato-Security/hayabusa-rules",
-                        "release":  "e9bf277e95b3af1707ae59d5814959af712bd061",
+                        "release":  "3d81fa79779a5af3fde92e37c4b6a0f9a4347d73",
                         "asset":  "source archive",
-                        "url":  "https://github.com/Yamato-Security/hayabusa-rules/archive/e9bf277e95b3af1707ae59d5814959af712bd061.zip",
-                        "sha256":  "f8ad3c946a09c85255b3a4b659a570d8ced119c8f5b8296e6cd9f0355c14690c"
+                        "url":  "https://github.com/Yamato-Security/hayabusa-rules/archive/3d81fa79779a5af3fde92e37c4b6a0f9a4347d73.zip",
+                        "sha256":  "7d77c17a2c91f0ac30820eea7aeb382c44780b31c01c7ec63b67f04d0577ac61"
                     },
                     {
                         "name":  "chainsaw-engine",
                         "repository":  "https://github.com/WithSecureLabs/chainsaw",
                         "release":  "v2.16.5",
                         "asset":  "chainsaw_x86_64-pc-windows-msvc.zip",
-                        "url":  "https://github.com/WithSecureLabs/chainsaw/releases/download/v2.16.5/chainsaw_x86_64-pc-windows-msvc.zip",
+                        "url":  "https://github.com/WithSecureOpenSource/chainsaw/releases/download/v2.16.5/chainsaw_x86_64-pc-windows-msvc.zip",
                         "sha256":  "f47a724ea61547056a0128f201d160c0c4a81c02c481c80bd3c138669c44989a"
                     },
                     {
                         "name":  "chainsaw-rules",
                         "repository":  "https://github.com/WithSecureLabs/chainsaw",
-                        "release":  "82fabe2436876f951d37485ed2bfb42e7568bdb3",
+                        "release":  "af12749f6d0acdcfa274efce2643b5399b9ca8d1",
                         "asset":  "source archive",
-                        "url":  "https://github.com/WithSecureLabs/chainsaw/archive/82fabe2436876f951d37485ed2bfb42e7568bdb3.zip",
-                        "sha256":  "10006b693ebd56fc44efde73793a86fe2facb0badc2aba2bc32f04f63ef0e4a1"
+                        "url":  "https://github.com/WithSecureLabs/chainsaw/archive/af12749f6d0acdcfa274efce2643b5399b9ca8d1.zip",
+                        "sha256":  "a1f0ec9ace9afe727165538f1ba465af5260ab1f4c57392eefdead754b11e662"
                     }
                 ]
 }

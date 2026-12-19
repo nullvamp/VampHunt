@@ -1,6 +1,6 @@
 [package]
 name = "vamphunt"
-version = "0.1.0"
+version = "0.2.6"
 description = "Evidence-first forensic investigation workspace"
 authors = ["nullvamp"]
 edition = "2021"
@@ -18,11 +18,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks", "functions"] }
 sha2 = "0.10"
 rayon = "1.10"
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
+tempfile = "3"
+yara-x-parser = "=1.21.0"
+serde_yaml_ng = "0.10"
+semver = "1"
+minisign-verify = "0.2.5"
+base64 = "0.22"
+regex = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [profile.release]
 lto = true

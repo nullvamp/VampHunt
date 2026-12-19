@@ -4,6 +4,19 @@ VampHunt invokes the separately versioned `vamparser.exe` through a fixed subcom
 
 The packaged Vamparser release is pinned by SHA-256. VampHunt refuses to start a parser whose executable hash does not match the reviewed release.
 
+The runtime path is always `vamparser.exe` beside the running `VampHunt.exe`.
+The Updates tab can install the embedded recovery copy, a local EXE, or the
+`vamparser.exe` asset from the pinned `nullvamp/Vamparser` GitHub release.
+All three use the same verification and staged replacement. Installing a
+parser never runs it or changes a case. The legacy parser path argument is
+ignored.
+
+Before building, put the reviewed executable at
+`src-tauri/binaries/vamparser-x86_64-pc-windows-msvc.exe`. This file supplies
+both the portable sidecar and the embedded recovery copy. When upgrading it,
+keep `VERSION` in `parsers.rs`, `APPROVED_VAMPARSER_SHA256` in `jobs.rs` and
+the public release asset in sync.
+
 Current command shape:
 
 ```text

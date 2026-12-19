@@ -14,8 +14,8 @@ use std::{
 };
 use walkdir::WalkDir;
 
-const APPROVED_VAMPARSER_SHA256: &str =
-    "004251b7e5423fae0d4674f909ff5ae7cd723639c325a8248f9580d16a35cab9";
+pub(crate) const APPROVED_VAMPARSER_SHA256: &str =
+    "b7d5922328c312517f0f1515282f69e64be76dd64603b47c789a38247556549d";
 
 static ACTIVE_JOBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CANCELLATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -159,7 +159,7 @@ fn set_job_state(
     save_job(directory, record)
 }
 
-fn sha256(path: &Path) -> Option<String> {
+pub(crate) fn sha256(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
@@ -228,28 +228,38 @@ fn directory_manifest(
         }
         paths.push(candidate.into_path());
     }
-    let mut entries = paths
-        .par_iter()
-        .map(|path| {
-            if cancellation_requested(job_id) {
-                return Err("Parser job cancelled.".to_string());
-            }
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| "A parser input escaped the evidence directory.".to_string())?;
-            let size = path
-                .metadata()
-                .map_err(|error| format!("Could not read parser input metadata: {error}"))?
-                .len();
-            let hash = sha256(path)
-                .ok_or_else(|| format!("Could not hash parser input: {}", path.display()))?;
-            Ok(SourceManifestEntry {
-                path: relative.display().to_string(),
-                size,
-                sha256: hash,
+    // Leave CPU and disk bandwidth for interactive case reads during hashing.
+    let threads = thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(1, 4))
+        .unwrap_or(1);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut entries = pool.install(|| {
+        paths
+            .par_iter()
+            .map(|path| {
+                if cancellation_requested(job_id) {
+                    return Err("Parser job cancelled.".to_string());
+                }
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|_| "A parser input escaped the evidence directory.".to_string())?;
+                let size = path
+                    .metadata()
+                    .map_err(|error| format!("Could not read parser input metadata: {error}"))?
+                    .len();
+                let hash = sha256(path)
+                    .ok_or_else(|| format!("Could not hash parser input: {}", path.display()))?;
+                Ok(SourceManifestEntry {
+                    path: relative.display().to_string(),
+                    size,
+                    sha256: hash,
+                })
             })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()
+    })?;
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     if entries.is_empty() {
         return Err(format!(
@@ -291,7 +301,7 @@ fn prepare_job(
     let input = canonical_descendant(Path::new(input_path.trim()), &evidence, "artifact")?;
     let executable = Path::new(parser_path.trim())
         .canonicalize()
-        .map_err(|_| "Select vamparser.exe.".to_string())?;
+        .map_err(|_| "Vamparser is missing. Open Updates to restore it.".to_string())?;
     let executable_name = executable
         .file_name()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())
@@ -305,7 +315,7 @@ fn prepare_job(
     let executable_sha256 = sha256(&executable)
         .ok_or_else(|| "Could not verify the Vamparser executable.".to_string())?;
     if executable_sha256 != APPROVED_VAMPARSER_SHA256 {
-        return Err("Vamparser failed integrity verification. Reinstall VampHunt or approve a reviewed parser release.".into());
+        return Err("Vamparser failed integrity verification. Open Updates to repair it.".into());
     }
     let audit_dir = case_subdir(&case, "AUDIT")?;
     let jobs_dir = job_directory(&case)?;
@@ -375,7 +385,14 @@ fn execute_job(
         "Vamparser is processing the selected evidence",
     )?;
 
-    let mut child = Command::new(&prepared.executable)
+    let mut command = Command::new(&prepared.executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
+        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let mut child = command
         .arg("--json")
         .arg(&parser)
         .arg(&prepared.input)
@@ -451,6 +468,15 @@ fn execute_job(
         }
     }
 
+    if !cancelled {
+        set_job_state(
+            &prepared.jobs_dir,
+            &mut job,
+            "running",
+            "verifying",
+            "Verifying parser output and writing the audit record",
+        )?;
+    }
     let completed = Utc::now();
     let output_sha256 = if output.is_file() {
         sha256(&output)
@@ -479,6 +505,7 @@ fn execute_job(
     job.normalized_events = normalized;
     let phase = status.clone();
     let message = match status.as_str() {
+        "completed" if normalized == 1 => "Parsed and normalized 1 event".to_string(),
         "completed" => format!("Parsed and normalized {normalized} events"),
         "cancelled" => "Cancelled by the analyst".to_string(),
         "normalization_failed" => "Parsing completed but normalization failed".to_string(),
@@ -598,16 +625,24 @@ pub async fn run_parser(
     case_path: String,
     evidence_path: String,
     input_path: String,
-    parser_path: String,
+    parser_path: Option<String>,
     parser: String,
     job_id: String,
 ) -> Result<ParserJobResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::parsers::job_guard()?;
+        let path = crate::parsers::managed_path()?;
+        // Accept the former request field for compatibility. The analyst's
+        // chosen file is imported once, never used as an execution path.
+        let _ = parser_path;
+        if path.is_symlink() {
+            return Err("Vamparser must be installed locally through Updates.".into());
+        }
         run_parser_with_id(
             case_path,
             evidence_path,
             input_path,
-            parser_path,
+            crate::paths::display(&path),
             parser,
             job_id,
         )
@@ -616,7 +651,6 @@ pub async fn run_parser(
     .map_err(|e| format!("Parser worker stopped unexpectedly: {e}"))?
 }
 
-#[tauri::command]
 pub fn cancel_parser(case_path: String, job_id: String) -> Result<(), String> {
     if !valid_job_id(&job_id) {
         return Err("The parser job identifier is invalid.".into());
@@ -651,7 +685,6 @@ pub fn cancel_parser(case_path: String, job_id: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
 pub fn list_parser_jobs(case_path: String) -> Result<Vec<ParserJobRecord>, String> {
     let case = Path::new(case_path.trim())
         .canonicalize()
@@ -660,10 +693,6 @@ pub fn list_parser_jobs(case_path: String) -> Result<Vec<ParserJobRecord>, Strin
         return Err("Open a valid VampHunt case first.".into());
     }
     let directory = job_directory(&case)?;
-    let active = active_jobs()
-        .lock()
-        .map_err(|_| "The parser job registry is unavailable.".to_string())?
-        .clone();
     let mut records = Vec::new();
     for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -680,9 +709,17 @@ pub fn list_parser_jobs(case_path: String) -> Result<Vec<ParserJobRecord>, Strin
         };
         record.input = crate::paths::readable(&record.input);
         record.output = record.output.as_deref().map(crate::paths::readable);
-        if matches!(record.status.as_str(), "running" | "cancelling")
-            && !active.contains(&record.job_id)
-        {
+        if matches!(record.status.as_str(), "running" | "cancelling") {
+            // A job can start or finish while this directory is being read.
+            // Never replace a newer record with a stale "interrupted" state.
+            let active = active_jobs()
+                .lock()
+                .map_err(|_| "The parser job registry is unavailable.".to_string())?
+                .contains(&record.job_id);
+            if active || fs::read(entry.path()).ok().as_ref() != Some(&bytes) {
+                records.push(record);
+                continue;
+            }
             set_job_state(
                 &directory,
                 &mut record,

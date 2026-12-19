@@ -45,7 +45,6 @@ fn valid_severity(value: &str) -> bool {
     matches!(value, "Low" | "Medium" | "High" | "Critical")
 }
 
-#[tauri::command]
 pub fn create_finding(
     case_path: String,
     title: String,
@@ -78,7 +77,6 @@ pub fn create_finding(
     Ok(id)
 }
 
-#[tauri::command]
 pub fn list_findings(case_path: String) -> Result<Vec<Finding>, String> {
     let db = db(&case_path)?;
     let mut stmt=db.prepare("SELECT f.id,f.title,f.severity,f.status,f.notes,f.created_utc,f.updated_utc,count(fe.event_id) FROM findings f LEFT JOIN finding_events fe ON fe.finding_id=f.id GROUP BY f.id ORDER BY CASE f.severity WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 ELSE 1 END DESC,f.created_utc DESC").map_err(|e|e.to_string())?;
@@ -101,7 +99,6 @@ pub fn list_findings(case_path: String) -> Result<Vec<Finding>, String> {
     result
 }
 
-#[tauri::command]
 pub fn update_finding_status(case_path: String, id: i64, status: String) -> Result<(), String> {
     if !matches!(status.as_str(), "Under review" | "Confirmed" | "Closed") {
         return Err("Choose a valid finding status.".into());

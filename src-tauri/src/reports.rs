@@ -1,4 +1,5 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,6 +7,7 @@ use std::{
     fs,
     io::{BufWriter, Write},
     path::Path,
+    sync::LazyLock,
 };
 
 #[cfg(target_os = "windows")]
@@ -45,7 +47,8 @@ body {
 a { color: #aaa6f1; text-decoration: none; }
 a:hover { color: #d8d5ff; }
 code, time { font-family: var(--mono); }
-time { white-space: nowrap; }
+time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+time[title] { cursor: help; }
 
 .report-shell {
   width: min(1480px, calc(100% - 40px));
@@ -302,6 +305,56 @@ fn esc(v: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+// Preserve the original fraction, including trailing zeros. Only the whole
+// seconds need a timezone conversion. Never change the database or CSV.
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?(?: ?(Z|UTC|[+-][0-9]{2}:?[0-9]{2}))?\b").unwrap()
+});
+
+fn time_markup(parts: &regex::Captures<'_>) -> Option<String> {
+    let local = format!("{} {}", &parts[1], &parts[2]);
+    let zone = parts.get(4).map_or("Z", |m| m.as_str());
+    let utc = if zone.starts_with(['+', '-']) {
+        DateTime::parse_from_str(&format!("{local}{zone}"), "%Y-%m-%d %H:%M:%S%z")
+            .ok()?
+            .naive_utc()
+    } else {
+        NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M:%S").ok()?
+    };
+    let seconds = utc.format("%Y-%m-%d %H:%M:%S");
+    let fraction = parts.get(3).map_or("", |m| m.as_str());
+    Some(format!(
+        r#"<time title="{seconds}{fraction} UTC">{seconds} UTC</time>"#
+    ))
+}
+
+fn report_time(value: &str) -> String {
+    TIMESTAMP
+        .captures(value)
+        .filter(|parts| &parts[0] == value)
+        .and_then(|parts| time_markup(&parts))
+        .unwrap_or_else(|| esc(value))
+}
+
+fn timed_text(value: &str) -> String {
+    // In surrounding text only convert timestamps with an explicit zone.
+    let mut html = String::new();
+    let mut start = 0;
+    for parts in TIMESTAMP.captures_iter(value) {
+        if parts.get(4).is_none() {
+            continue;
+        }
+        if let Some(time) = time_markup(&parts) {
+            let matched = parts.get(0).unwrap();
+            html.push_str(&esc(&value[start..matched.start()]));
+            html.push_str(&time);
+            start = matched.end();
+        }
+    }
+    html.push_str(&esc(&value[start..]));
+    html
+}
+
 fn severity_class(value: &str) -> &'static str {
     match value.trim().to_ascii_lowercase().as_str() {
         "critical" => "critical",
@@ -437,7 +490,6 @@ fn validated_report_output(
     Ok(output)
 }
 
-#[tauri::command]
 pub fn list_generated_reports(case_path: String) -> Result<Vec<GeneratedReport>, String> {
     let (_, reports) = case_root_and_reports(&case_path)?;
     let mut outputs = Vec::new();
@@ -489,7 +541,7 @@ pub fn list_generated_reports(case_path: String) -> Result<Vec<GeneratedReport>,
 }
 
 #[cfg(target_os = "windows")]
-fn open_with_explorer(path: &Path, reveal: bool) -> Result<(), String> {
+pub(crate) fn open_with_explorer(path: &Path, reveal: bool) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let mut command = Command::new("explorer.exe");
     if reveal {
@@ -505,7 +557,7 @@ fn open_with_explorer(path: &Path, reveal: bool) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_with_explorer(_path: &Path, _reveal: bool) -> Result<(), String> {
+pub(crate) fn open_with_explorer(_path: &Path, _reveal: bool) -> Result<(), String> {
     Err("Opening generated reports is currently supported on Windows.".into())
 }
 
@@ -528,7 +580,6 @@ pub fn delete_generated_report(case_path: String, report_path: String) -> Result
     Ok(crate::paths::display(&report))
 }
 
-#[tauri::command]
 pub fn export_timeline_csv(case_path: String) -> Result<String, String> {
     let (db, reports) = case_database_and_reports(&case_path)?;
     let output = reports.join(format!(
@@ -570,11 +621,11 @@ pub fn export_timeline_csv(case_path: String) -> Result<String, String> {
     Ok(crate::paths::display(&output))
 }
 
-#[tauri::command]
 pub fn generate_html_report(
     case_path: String,
     excluded_finding_ids: Vec<i64>,
     excluded_lead_ids: Vec<i64>,
+    selected_lead_levels: Option<Vec<String>>,
 ) -> Result<String, String> {
     let root = Path::new(&case_path)
         .canonicalize()
@@ -661,9 +712,9 @@ pub fn generate_html_report(
                     item.map_err(|e| e.to_string())?;
                 evidence_count += 1;
                 evidence_body.push_str(&format!(
-                    "<tr><td><time>{}</time></td><td><strong>{}</strong></td><td>{}</td><td><div class=\"source-ref\"><code>{}</code><span>{} · row {}</span></div></td></tr>",
-                    esc(time.as_deref().unwrap_or("No timestamp")),
-                    esc(&summary),
+                    "<tr><td>{}</td><td><strong>{}</strong></td><td>{}</td><td><div class=\"source-ref\"><code>{}</code><span>{} · row {}</span></div></td></tr>",
+                    report_time(time.as_deref().unwrap_or("No timestamp")),
+                    timed_text(&summary),
                     event_context(&host, &user, &process, &path),
                     esc(&crate::paths::readable(&database)),
                     esc(&table),
@@ -733,7 +784,11 @@ pub fn generate_html_report(
         for row in rows {
             let (id, engine, rule_id, title, severity, target, source, created, linked_sources) =
                 row.map_err(|e| e.to_string())?;
-            if excluded_lead_ids.contains(&id) {
+            if excluded_lead_ids.contains(&id)
+                || selected_lead_levels
+                    .as_ref()
+                    .is_some_and(|levels| !levels.contains(&severity))
+            {
                 excluded_lead_count += 1;
                 continue;
             }
@@ -741,15 +796,15 @@ pub fn generate_html_report(
             count_severity(&mut lead_severities, &severity);
             let severity_style = severity_class(&severity);
             lead_body.push_str(&format!(
-                "<tr><td><span class=\"severity-pill {severity_style}\">{}</span></td><td><strong>{}</strong><code>{}</code></td><td><strong>{}</strong><span class=\"subtext\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td><time>{}</time></td></tr>",
+                "<tr><td><span class=\"severity-pill {severity_style}\">{}</span></td><td><strong>{}</strong><code>{}</code></td><td><strong>{}</strong><span class=\"subtext\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td></tr>",
                 esc(&severity),
                 esc(&title),
-                esc(&rule_id),
+                esc(crate::detections::folders::display_id(&rule_id)),
                 esc(&engine),
                 esc(&source),
-                esc(&target),
+                timed_text(&target),
                 esc(linked_sources.as_deref().unwrap_or("Raw engine match; inspect the matched source in VampHunt")),
-                esc(&created)
+                report_time(&created)
             ));
         }
     }
@@ -757,7 +812,7 @@ pub fn generate_html_report(
         return Err("Everything is excluded. Include at least one finding or rule match.".into());
     }
     let generated = Utc::now();
-    let generated_utc = generated.to_rfc3339();
+    let generated_utc = report_time(&generated.to_rfc3339());
     let finding_content = if finding_body.is_empty() {
         "<div class=\"empty-state\">No analyst findings are included in this report.</div>"
             .to_string()
@@ -804,7 +859,7 @@ pub fn generate_html_report(
       <dl class="case-meta">
         <div><dt>CASE ID</dt><dd>{case_id}</dd></div>
         <div><dt>EXAMINER</dt><dd>{examiner}</dd></div>
-        <div><dt>GENERATED (UTC)</dt><dd>{generated}</dd></div>
+        <div><dt>GENERATED</dt><dd>{generated}</dd></div>
       </dl>
     </header>
 
@@ -867,7 +922,7 @@ pub fn generate_html_report(
         case_name = esc(&case.name),
         case_id = esc(&case.id),
         examiner = esc(&case.examiner),
-        generated = esc(&generated_utc),
+        generated = generated_utc,
         events = events,
         entities = entities,
         finding_count = finding_count,
@@ -876,7 +931,7 @@ pub fn generate_html_report(
         excluded_count = excluded_count,
         finding_content = finding_content,
         lead_content = lead_content,
-        case_created = esc(case_created),
+        case_created = report_time(case_created),
         excluded_findings = excluded_finding_count,
         excluded_leads = excluded_lead_count,
     );
@@ -900,6 +955,46 @@ pub fn generate_html_report(
 mod tests {
     use super::*;
     #[test]
+    fn timestamps_show_seconds_with_exact_fractions_on_hover() {
+        for (input, expected) in [
+            (
+                "2026-10-06T09:52:41.146022+00:00",
+                "2026-10-06 09:52:41.146022 UTC",
+            ),
+            (
+                "2026-10-06 09:52:41.120000 UTC",
+                "2026-10-06 09:52:41.120000 UTC",
+            ),
+            (
+                "2026-10-06T09:52:41.999999999Z",
+                "2026-10-06 09:52:41.999999999 UTC",
+            ),
+            (
+                "2026-10-07T00:22:41.1234567+03:30",
+                "2026-10-06 20:52:41.1234567 UTC",
+            ),
+            ("2026-10-05 23:15:10 -0200", "2026-10-06 01:15:10 UTC"),
+            ("2026-10-06 09:52:41", "2026-10-06 09:52:41 UTC"),
+        ] {
+            assert_eq!(
+                report_time(input),
+                format!(r#"<time title="{expected}">{} UTC</time>"#, &expected[..19])
+            );
+        }
+        for value in [
+            "No timestamp",
+            "2026-01-01",
+            "2026-02-30T12:00:00Z",
+            "<script>",
+        ] {
+            assert_eq!(report_time(value), esc(value));
+        }
+        let text = timed_text("<a> 2026-10-06T09:52:41.12Z & 2026-10-06 09:55:00.123456 UTC");
+        assert!(text.starts_with("&lt;a&gt; <time"));
+        assert!(text.contains(" UTC</time> &amp; <time"));
+        assert_eq!(text.matches("<time ").count(), 2);
+    }
+    #[test]
     fn escapes_report_values() {
         assert_eq!(esc("<script>&"), "&lt;script&gt;&amp;");
         assert_eq!(esc("O'Brien"), "O&#39;Brien");
@@ -914,14 +1009,26 @@ mod tests {
         fs::create_dir(root.join("REPORTS")).unwrap();
         fs::write(
             root.join("case.json"),
-            r#"{"id":"CASE-1","name":"Test Investigation","examiner":"Analyst"}"#,
+            r#"{"id":"CASE-1","name":"Test Investigation","examiner":"Analyst","created_utc":"2026-10-06T09:52:41.146022+00:00"}"#,
         )
         .unwrap();
         let db = Connection::open(root.join("DATABASE/vamphunt.db")).unwrap();
         db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY,timestamp_utc TEXT,artifact_type TEXT,event_type TEXT,host TEXT,user TEXT,path TEXT,process TEXT,summary TEXT,parser TEXT,source_database TEXT,source_table TEXT,source_row_id TEXT);CREATE TABLE entities(id INTEGER);CREATE TABLE findings(id INTEGER PRIMARY KEY,title TEXT,severity TEXT,status TEXT,notes TEXT);CREATE TABLE finding_events(finding_id INTEGER,event_id INTEGER);CREATE TABLE detection_leads(id INTEGER PRIMARY KEY,engine TEXT,rule_id TEXT,title TEXT,severity TEXT,target TEXT,source TEXT,created_utc TEXT,raw TEXT);CREATE TABLE detection_lead_events(lead_id INTEGER,event_id INTEGER);INSERT INTO events VALUES(1,'2026-09-02T10:00:00Z','evtx','windows_event','WS-42','alice',NULL,NULL,'=Remote logon','evtx','evtx.db','evtx_events','Security.evtx:42');INSERT INTO entities VALUES(1);INSERT INTO findings VALUES(1,'Possible lateral movement','High','Confirmed','Reviewed by analyst');INSERT INTO finding_events VALUES(1,1);INSERT INTO detection_leads VALUES(7,'Hayabusa/Sigma','RULE-7','Remote execution','High','WS-42 | Security event 4624','SigmaHQ','2026-09-02T10:05:00Z','{}');INSERT INTO detection_lead_events VALUES(7,1);").unwrap();
+        db.execute_batch("UPDATE events SET timestamp_utc='2026-09-02T13:00:00.123400+03:00';
+            UPDATE detection_leads SET target='WS-42 | Security event 4624 | 2026-09-02T10:05:00.9876543Z';").unwrap();
         drop(db);
-        let report = generate_html_report(root.display().to_string(), vec![], vec![]).unwrap();
+        let report =
+            generate_html_report(root.display().to_string(), vec![], vec![], None).unwrap();
         let html = fs::read_to_string(&report).unwrap();
+        assert!(html
+            .contains(r#"title="2026-10-06 09:52:41.146022 UTC">2026-10-06 09:52:41 UTC</time>"#));
+        assert!(html
+            .contains(r#"title="2026-09-02 10:00:00.123400 UTC">2026-09-02 10:00:00 UTC</time>"#));
+        assert!(html
+            .contains(r#"title="2026-09-02 10:05:00.9876543 UTC">2026-09-02 10:05:00 UTC</time>"#));
+        assert!(html.contains(r#"title="2026-09-02 10:05:00 UTC">2026-09-02 10:05:00 UTC</time>"#));
+        assert_eq!(html.matches("<time title=").count(), 7);
+        assert!(!html.contains("+00:00"));
         assert!(html.contains("Possible lateral movement"));
         assert!(html.contains("Security.evtx:42"));
         assert!(html.contains("Test Investigation"));
@@ -936,6 +1043,7 @@ mod tests {
         assert!(html.contains("How to verify a record"));
         let csv = export_timeline_csv(root.display().to_string()).unwrap();
         let csv_contents = fs::read_to_string(&csv).unwrap();
+        assert!(csv_contents.contains("2026-09-02T13:00:00.123400+03:00"));
         assert!(csv_contents.contains("\"'=Remote logon\""));
         assert!(csv_contents.contains("\"Security.evtx:42\""));
 
@@ -956,6 +1064,30 @@ mod tests {
         assert!(error.contains("outside this case's REPORTS folder"));
         delete_generated_report(root.display().to_string(), csv.clone()).unwrap();
         assert!(!Path::new(&csv).exists());
+        let filtered = generate_html_report(
+            root.display().to_string(),
+            vec![],
+            vec![],
+            Some(vec!["Low".into()]),
+        )
+        .unwrap();
+        let html = fs::read_to_string(filtered).unwrap();
+        assert!(html.contains("Possible lateral movement"));
+        assert!(!html.contains("RULE-7"));
+        let only_leads = generate_html_report(
+            root.display().to_string(),
+            vec![1],
+            vec![],
+            Some(vec!["High".into()]),
+        )
+        .unwrap();
+        let html = fs::read_to_string(only_leads).unwrap();
+        assert!(html.contains("RULE-7"));
+        assert!(!html.contains("Possible lateral movement"));
+        assert!(
+            generate_html_report(root.display().to_string(), vec![1], vec![], Some(vec![]))
+                .is_err()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

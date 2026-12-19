@@ -39,7 +39,7 @@ fn refresh_entities(tx: &rusqlite::Transaction<'_>, source_database: &str) -> Re
          DELETE FROM affected_entities;",
     )
     .map_err(|error| error.to_string())?;
-    tx.execute(
+    let affected = tx.execute(
         "INSERT OR IGNORE INTO affected_entities
          SELECT 'host',lower(host) FROM events WHERE source_database=?1 AND host IS NOT NULL AND host<>''
          UNION ALL SELECT 'user',lower(user) FROM events WHERE source_database=?1 AND user IS NOT NULL AND user<>''
@@ -48,6 +48,9 @@ fn refresh_entities(tx: &rusqlite::Transaction<'_>, source_database: &str) -> Re
         params![source_database],
     )
     .map_err(|error| error.to_string())?;
+    if affected == 0 {
+        return Ok(());
+    }
     tx.execute(
         "DELETE FROM entities WHERE EXISTS(
            SELECT 1 FROM affected_entities affected
@@ -86,7 +89,7 @@ fn refresh_relationships(
          DELETE FROM affected_relationships;",
     )
     .map_err(|error| error.to_string())?;
-    tx.execute(
+    let affected = tx.execute(
         "INSERT OR IGNORE INTO affected_relationships
          SELECT 'user',lower(user),'host',lower(host),'logged_on' FROM events
            WHERE source_database=?1 AND user IS NOT NULL AND user<>'' AND host IS NOT NULL AND host<>''
@@ -96,6 +99,11 @@ fn refresh_relationships(
         params![source_database],
     )
     .map_err(|error| error.to_string())?;
+    // USN and MFT records often have no graph endpoints. In that case both
+    // the delete and rebuild are empty, even on a multi-million-row case.
+    if affected == 0 {
+        return Ok(());
+    }
     tx.execute(
         "DELETE FROM relationships WHERE EXISTS(
            SELECT 1 FROM affected_relationships affected

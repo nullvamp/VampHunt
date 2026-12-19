@@ -1,6 +1,6 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -9,11 +9,13 @@ import {
   Database,
   Check,
   ExternalLink,
-  Eye,
   FileText,
   FolderOpen,
+  LoaderCircle,
+  LockKeyhole,
   Play,
   Radar,
+  RefreshCw,
   Rows3,
   Search,
   SlidersHorizontal,
@@ -22,11 +24,31 @@ import {
   X,
 } from "lucide-react";
 import "./styles.css";
+import { ExitConfirmation } from "./ExitConfirmation";
+import { UtcText, UtcTime } from "./UtcTime";
+import { Updates, useUpdates } from "./Updates";
+import { WorkflowNav } from "./WorkflowNav";
+import {
+  RuleMatches,
+  type EvidenceProfile,
+  type LeadCounts,
+  type LeadFilter,
+  type ScanScope,
+} from "./RuleMatches";
+import { EventTable, type TimelineEvent } from "./EventTable";
+import { defaultEventTextSize, EventTextSize, eventTextSizes } from "./EventTextSize";
+import {
+  batchJobId,
+  parserProgress,
+  restoredProgress,
+  workflowProgress,
+  type Stage,
+  type View,
+} from "./workflow";
 const GraphView = lazy(() =>
   import("./GraphView").then((module) => ({ default: module.GraphView })),
 );
 
-type Capability = { id: string; name: string; artifacts: string[] };
 type CaseSummary = {
   id: string;
   name: string;
@@ -42,33 +64,23 @@ type Artifact = {
   confidence: string;
 };
 type Inventory = {
+  profile?: EvidenceProfile;
+  save_warning?: string;
   files: number;
   bytes: number;
+  has_readable_evidence: boolean;
   detected: Record<string, number>;
   artifacts: Artifact[];
   truncated: boolean;
   unreadable: number;
 };
+type SavedEvidence = { path: string; inventory: Inventory | null; available?: boolean };
 type EvidenceImport = {
   path: string;
   files: number;
   bytes: number;
   manifest: string;
   reused: boolean;
-};
-type TimelineEvent = {
-  id: number;
-  timestamp_utc: string | null;
-  artifact_type: string;
-  event_type: string;
-  host: string | null;
-  user: string | null;
-  path: string | null;
-  process: string | null;
-  summary: string;
-  source_database: string;
-  source_table: string;
-  source_row_id: string;
 };
 type EventPage = {
   rows: TimelineEvent[];
@@ -93,6 +105,19 @@ type EventFilterOptions = {
   hosts: string[];
   users: string[];
 };
+const emptyFilter: EventFilter = {
+  search: "", artifact_type: [], event_type: [], host: [], user: [],
+  from_utc: "", to_utc: "", page: 0, page_size: 100,
+};
+const emptyPage: EventPage = { rows: [], total: 0, page: 0, page_size: 100 };
+function readExplorerSetting(key: string) {
+  try {
+    return localStorage.getItem(`vamphunt:explorer-${key}`);
+  } catch {
+    return null;
+  }
+}
+const emptyOptions: EventFilterOptions = { artifact_types: [], event_types: [], hosts: [], users: [] };
 type Relationship = {
   source_type: string;
   source_value: string;
@@ -146,26 +171,7 @@ type ArchiveResult = {
   bytes: number;
   sha256: string;
 };
-type DetectionStatus = {
-  sigma_rules: number;
-  sigma_compatible: number;
-  hayabusa_rules: number;
-  chainsaw_rules: number;
-  correlation_rules: number;
-  yara_rules: number;
-  sigma_release: string;
-  yara_release: string;
-  hayabusa_release: string;
-  chainsaw_release: string;
-  yara_x_version: string;
-  hayabusa_version: string;
-  chainsaw_version: string;
-  file_ready: boolean;
-  event_ready: boolean;
-  artifact_ready: boolean;
-  ready: boolean;
-};
-type DetectionRunSummary = {
+type DetectionRunSummary = ScanScope & {
   yara_new_leads: number;
   hayabusa_new_leads: number;
   chainsaw_new_leads: number;
@@ -173,19 +179,6 @@ type DetectionRunSummary = {
   total_new_leads: number;
   files_considered: number;
   evtx_files: number;
-  layers_run: string[];
-};
-type DetectionLead = {
-  id: number;
-  engine: string;
-  rule_id: string;
-  title: string;
-  severity: string;
-  target: string;
-  source: string;
-  created_utc: string;
-  raw: string;
-  supporting_events: number;
 };
 
 type GeneratedReport = {
@@ -195,13 +188,6 @@ type GeneratedReport = {
   bytes: number;
   modified_utc: string;
 };
-
-type PipelineView =
-  | "case"
-  | "evidence"
-  | "jobs"
-  | "connections"
-  | "report";
 
 type ReportTab = "findings" | "build" | "generated";
 const reportSeverityOptions = ["Critical", "High", "Medium", "Low"];
@@ -214,13 +200,6 @@ const humanSize = (bytes: number) =>
       : bytes < 1073741824
         ? `${(bytes / 1048576).toFixed(1)} MB`
         : `${(bytes / 1073741824).toFixed(2)} GB`;
-
-const displayUtc = (value: string) => {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime())
-    ? value
-    : `${parsed.toLocaleString(undefined, { timeZone: "UTC" })} UTC`;
-};
 
 const readablePath = (value: string) =>
   value.replaceAll("\\\\?\\UNC\\", "\\\\").replaceAll("\\\\?\\", "");
@@ -236,7 +215,7 @@ function VampHuntLogo({ size = 24 }: { size?: number }) {
     >
       <g
         fill="none"
-        stroke="#8B84F7"
+        stroke="currentColor"
         strokeWidth="5.5"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -244,7 +223,7 @@ function VampHuntLogo({ size = 24 }: { size?: number }) {
         <path d="M24 6 L10.5 19.5 L12.4 21.4" />
         <path d="M17.2 31.2 L28.2 20.2" />
       </g>
-      <rect x="18.2" y="17.9" width="3.8" height="3.8" rx="0.5" fill="#8B84F7" />
+      <rect x="18.2" y="17.9" width="3.8" height="3.8" rx="0.5" fill="currentColor" />
     </svg>
   );
 }
@@ -257,7 +236,6 @@ function PathField({
   directory = true,
   extensions,
   autoFocus = false,
-  ariaLabel,
   disabled = false,
   onError,
 }: {
@@ -268,7 +246,6 @@ function PathField({
   directory?: boolean;
   extensions?: string[];
   autoFocus?: boolean;
-  ariaLabel?: string;
   disabled?: boolean;
   onError?: (message: string) => void;
 }) {
@@ -296,7 +273,7 @@ function PathField({
         autoFocus={autoFocus}
         value={readablePath(value)}
         placeholder={placeholder}
-        aria-label={ariaLabel}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       />
       <button
@@ -314,7 +291,7 @@ function PathField({
 
 const desktopWindow = getCurrentWindow();
 
-function WindowTitleBar() {
+function WindowTitleBar({ onClose }: { onClose: () => void }) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -374,7 +351,7 @@ function WindowTitleBar() {
           className="window-close"
           aria-label="Close"
           title="Close"
-          onClick={() => void desktopWindow.close()}
+          onClick={onClose}
         >
           <X size={14} strokeWidth={1.5} />
         </button>
@@ -452,44 +429,64 @@ function MultiFilter({
 }
 
 function App() {
-  const [capabilities, setCapabilities] = useState<Capability[]>([]);
+  const updates = useUpdates();
+  const exitDialog = useRef<HTMLDialogElement>(null);
+  const [showUpdates, setShowUpdates] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const parserReady = updates.parser?.state === "ready" && updates.task !== "vamparser";
   const [activeCase, setActiveCase] = useState<CaseSummary | null>(null);
+  const currentCase = useRef<CaseSummary | null>(null);
   const [casesRoot, setCasesRoot] = useState("C:\\DFIR\\Cases");
   const [caseName, setCaseName] = useState("");
   const [examiner, setExaminer] = useState("");
   const [openPath, setOpenPath] = useState("");
   const [evidencePath, setEvidencePath] = useState("");
-  const [parserPath, setParserPath] = useState(
-    "C:\\DFIR\\Tools\\Vamparser\\vamparser.exe",
-  );
-  const [inventory, setInventory] = useState<Inventory | null>(null);
+  const [validating, setValidating] = useState(false);
+  const [parserError, setParserError] = useState<string>();
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [savedEvidence, setSavedEvidence] = useState<SavedEvidence | null>(null);
+  // The text field in Evidence can contain an unfinished edit. Only a
+  // successful discovery or a restored case record can supply a scan target.
+  const evidence = savedEvidence?.path === evidencePath ? savedEvidence : null;
+  const inventory = evidence?.inventory ?? null;
+  const scanPath =
+    evidence && evidence.available !== false && (!inventory || inventory.has_readable_evidence)
+      ? evidence.path
+      : "";
+  const [scanError, setScanError] = useState("");
+  const [restored, setRestored] = useState<{
+    path: string;
+    validated: boolean;
+    parsed: boolean;
+  } | null>(null);
   const [message, setMessage] = useState("Create or open a case to begin.");
-  const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<
-    | "case"
-    | "evidence"
-    | "jobs"
-    | "detections"
-    | "explorer"
-    | "connections"
-    | "report"
-  >("case");
+  const [working, setBusy] = useState(false);
+  const [view, setView] = useState<View>("case");
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [events, setEvents] = useState<TimelineEvent[]>([]);
-  const [relationships, setRelationships] = useState<Relationship[]>([]);
+  const [relationships, setRelationships] = useState<Relationship[] | null>(null);
+  const [edgeError, setEdgeError] = useState("");
+  const [dataRevision, setDataRevision] = useState(0);
   const [selectedEvents, setSelectedEvents] = useState<number[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [findingTitle, setFindingTitle] = useState("");
   const [findingSeverity, setFindingSeverity] = useState("Medium");
   const [findingNotes, setFindingNotes] = useState("");
   const [sourceRecord, setSourceRecord] = useState<SourceRecord | null>(null);
+  const [originalTimes, setOriginalTimes] = useState(false);
   const [jobs, setJobs] = useState<ParserJob[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [scanStage, setScanStage] = useState("");
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<{ path: string; profile: EvidenceProfile } | null>(null);
+  const [allYara, setAllYara] = useState(false);
+  const [lastScan, setLastScan] = useState<{ path: string; result: DetectionRunSummary } | null>(null);
+  const [scanRevision, setScanRevision] = useState(0);
+  const busy = working || validating || batchRunning || !!activeJobId || !!scanStage || previewing || restarting;
   const [backupDirectory, setBackupDirectory] = useState("C:\\DFIR\\Backups");
   const [importPath, setImportPath] = useState("");
-  const [detectionStatus, setDetectionStatus] =
-    useState<DetectionStatus | null>(null);
-  const [detectionLeads, setDetectionLeads] = useState<DetectionLead[]>([]);
+  const [leadCounts, setLeadCounts] = useState<LeadCounts | null>(null);
+  const lastLeadFilter = useRef<LeadFilter | null>(null);
+  const [countError, setCountError] = useState("");
   const [recentCases, setRecentCases] = useState<CaseSummary[]>(() => {
     try {
       const saved = JSON.parse(
@@ -517,35 +514,33 @@ function App() {
   const [generatedReports, setGeneratedReports] = useState<GeneratedReport[]>([]);
   const [reportToDelete, setReportToDelete] = useState<GeneratedReport | null>(null);
   const [reportDeleteError, setReportDeleteError] = useState("");
-  const [eventPage, setEventPage] = useState<EventPage>({
-    rows: [],
-    total: 0,
-    page: 0,
-    page_size: 100,
-  });
-  const [eventFilter, setEventFilter] = useState<EventFilter>({
-    search: "",
-    artifact_type: [],
-    event_type: [],
-    host: [],
-    user: [],
-    from_utc: "",
-    to_utc: "",
-    page: 0,
-    page_size: 100,
-  });
+  const [eventPage, setEventPage] = useState<EventPage>(emptyPage);
+  const events = eventPage.rows;
+  const [eventFilter, setEventFilter] = useState(emptyFilter);
+  const [loadingEvents, setLoadingEvents] = useState(false);
+  const [eventError, setEventError] = useState("");
+  const eventRequest = useRef<string | null>(null);
+  const sourceRequest = useRef(0);
+  const lastFilter = useRef(emptyFilter);
+  const [loadingOptions, setLoadingOptions] = useState(false);
+  const [optionError, setOptionError] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [eventDensity, setEventDensity] = useState<"compact" | "comfortable">(
-    "compact",
+    () => readExplorerSetting("density") === "comfortable" ? "comfortable" : "compact",
   );
-  const [leadSearch, setLeadSearch] = useState("");
-  const [leadSeverity, setLeadSeverity] = useState("All");
-  const [filterOptions, setFilterOptions] = useState<EventFilterOptions>({
-    artifact_types: [],
-    event_types: [],
-    hosts: [],
-    users: [],
+  const [eventTextSize, setEventTextSize] = useState(() => {
+    const saved = Number(readExplorerSetting("text-size"));
+    return eventTextSizes.includes(saved) ? saved : defaultEventTextSize;
   });
+  useEffect(() => {
+    try {
+      localStorage.setItem("vamphunt:explorer-density", eventDensity);
+      localStorage.setItem("vamphunt:explorer-text-size", String(eventTextSize));
+    } catch {
+      // Keep the display preferences in memory if the profile is read-only.
+    }
+  }, [eventDensity, eventTextSize]);
+  const [filterOptions, setFilterOptions] = useState(emptyOptions);
   const [visibleColumns, setVisibleColumns] = useState<string[]>([
     "time",
     "type",
@@ -556,16 +551,98 @@ function App() {
     "summary",
     "source",
   ]);
+  function snapshot() {
+    const scroll = [".workspace", ".event-table", ".lead-list-modern"].map(selector => {
+      const el = document.querySelector(selector);
+      return {selector, top: el?.scrollTop ?? 0, left: el?.scrollLeft ?? 0};
+    });
+    return { activeCase, view, eventFilter, appliedFilter:lastFilter.current, visibleColumns, showFilters,
+      selectedEvents, eventId:sourceRecord?.event_id, leadFilter:lastLeadFilter.current, reportTab,
+      findingTitle, findingSeverity, findingNotes, reportSeverities, includeReportFindings, includeReportLeads,
+      evidencePath, allYara, casesRoot, backupDirectory, caseAction, openPath, caseName, examiner,
+      importPath, scroll, graph:graphState.current?.(), lastScan, preview };
+  }
+  type Snapshot = ReturnType<typeof snapshot>;
+  const restoring = useRef<Snapshot | null>(null);
+  const graphState = useRef<(() => import("./GraphView").GraphState) | null>(null);
+  const graphResume = useRef<import("./GraphView").GraphState | undefined>(undefined);
+  const inspected = useRef<number | undefined>(undefined);
+
+  async function restartUpdate() {
+    if (busy || running || updates.task || !updates.staged) return;
+    const token = crypto.randomUUID().replaceAll("-", "");
+    setRestarting(true);
+    try {
+      const value = {...snapshot(), maximized:await desktopWindow.isMaximized()};
+      const data=JSON.stringify(value);
+      localStorage.setItem("vamphunt:resume:"+token,data);
+      if(localStorage.getItem("vamphunt:resume:"+token)!==data)throw new Error("Could not save the current workspace.");
+      await invoke("restart_update", { token });
+    } catch(e) {
+      setRestarting(false);
+      updates.setNotice("Restart cancelled. " + String(e));
+      localStorage.removeItem("vamphunt:resume:"+token);
+    }
+  }
+
   useEffect(() => {
-    invoke<Capability[]>("parser_capabilities")
-      .then(setCapabilities)
-      .catch(() => setCapabilities([]));
-    invoke<string | null>("locate_vamparser")
-      .then((path) => {
-        if (path) setParserPath(path);
-      })
-      .catch(() => undefined);
-  }, []);
+    let stopped=false;
+    void (async()=>{
+      const info=await invoke<[string,string]|null>("resume_update").catch(()=>null);
+      if(stopped||!info)return;
+      const [token,result]=info;
+      const key="vamphunt:resume:"+token;
+      setRestarting(true);
+      try {
+        const data=localStorage.getItem(key);
+        if(!data)throw new Error("The saved workspace is unavailable.");
+        const saved=JSON.parse(data) as Snapshot & {maximized:boolean};
+        if(saved.maximized)await desktopWindow.toggleMaximize().catch(()=>{});
+        if(stopped)return;
+        setCasesRoot(saved.casesRoot);setBackupDirectory(saved.backupDirectory);
+        setCaseName(saved.caseName);setExaminer(saved.examiner);setOpenPath(saved.openPath);
+        setImportPath(saved.importPath);setCaseAction(saved.caseAction);
+        if(saved.activeCase){
+          const opened=await invoke<CaseSummary>("open_case",{casePath:saved.activeCase.path});
+          if(opened.id!==saved.activeCase.id)throw new Error("Case identity changed. Your saved session was retained.");
+          if(stopped)return;
+          restoring.current=saved;
+          await activateCase(opened);
+          if(stopped)return;
+          setView(saved.view);
+          setFindingTitle(saved.findingTitle);setFindingNotes(saved.findingNotes);setFindingSeverity(saved.findingSeverity);
+          setIncludeReportFindings(saved.includeReportFindings);setIncludeReportLeads(saved.includeReportLeads);
+          setReportSeverities(saved.reportSeverities);setVisibleColumns(saved.visibleColumns);
+          if (saved.evidencePath !== localStorage.getItem("vamphunt:evidence:" + opened.path))
+            setEvidencePath(saved.evidencePath);
+          setAllYara(saved.allYara);setLastScan(saved.lastScan);setPreview(saved.preview);
+          lastLeadFilter.current=saved.leadFilter;
+          graphResume.current=saved.graph;
+          inspected.current=saved.eventId;
+          const pending=saved.scroll.filter(s=>s.top||s.left);
+          let retries=0;
+          const timer=window.setInterval(()=>{
+            for(let i=pending.length-1;i>=0;i--){
+              const {selector,top,left}=pending[i];
+              const el=document.querySelector(selector);
+              if(el&&el.scrollHeight>=top+el.clientHeight&&el.scrollWidth>=left+el.clientWidth){
+                el.scrollTo(left,top);pending.splice(i,1);
+              }
+            }
+            if(!pending.length||++retries>150)window.clearInterval(timer);
+          },100);
+        }
+        await invoke("update_ready",{token});
+        localStorage.removeItem(key);
+        setMessage(result==="restored"?"Update failed. Previous version restored.":"Update complete. Workspace restored.");
+      }catch(e){setMessage("Could not resume after updating. "+String(e));}
+      finally{if(!stopped)setRestarting(false);}
+    })();
+    return ()=>{stopped=true;};
+  },[]);
+  useEffect(() => {
+    if(showUpdates)void updates.refreshParser();
+  },[showUpdates, updates.refreshParser]);
 
   useEffect(() => {
     if (recentCases.length === 0) return;
@@ -612,30 +689,52 @@ function App() {
       return;
     }
     let stopped = false;
-    const refresh = () =>
-      invoke<ParserJob[]>("list_parser_jobs", { casePath: activeCase.path })
-        .then((records) => {
-          if (!stopped) setJobs(records);
-        })
-        .catch(() => undefined);
-    refresh();
-    const timer = window.setInterval(refresh, activeJobId ? 500 : 3000);
+    let timer: number;
+    async function refresh(casePath: string) {
+      try {
+        const records = await invoke<ParserJob[]>("list_parser_jobs", { casePath });
+        if (!stopped) {
+          setJobs((previous) =>
+            previous.length === records.length && records.every((job, i) =>
+              job.job_id === previous[i].job_id && job.status === previous[i].status &&
+              job.phase === previous[i].phase && job.updated_utc === previous[i].updated_utc
+            ) ? previous : records,
+          );
+        }
+      } catch (error) {
+        if (!stopped) setMessage(String(error));
+      }
+      if (!stopped) {
+        timer = window.setTimeout(() => void refresh(casePath), activeJobId ? 700 : 10000);
+      }
+    }
+    void refresh(activeCase.path);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, [activeCase, activeJobId]);
 
   useEffect(() => {
-    setInventory(null);
-    setEvents([]);
-    setRelationships([]);
-    setSelectedEvents([]);
+    const saved=activeCase && restoring.current?.activeCase?.id===activeCase.id?restoring.current:null;
+    if(activeCase) restoring.current=null;
+    setEventPage(emptyPage);
+    setEventFilter(saved?.eventFilter??emptyFilter);
+    lastFilter.current = saved?.appliedFilter??emptyFilter;
+    setShowFilters(saved?.showFilters??false);
+    setFilterOptions(emptyOptions);
+    setOptionError("");
+    setEventError("");
+    setEdgeError("");
+    sourceRequest.current++;
+    setRelationships(null);
+    setSelectedEvents(saved?.selectedEvents??[]);
     setSourceRecord(null);
     setFindings([]);
-    setDetectionLeads([]);
-    setGeneratedReports([]);
-    setReportTab("findings");
+    setLeadCounts(null);
+    lastLeadFilter.current = saved?.leadFilter??null;
+    setReportTab(saved?.reportTab??"findings");
+    if(!saved)graphResume.current=undefined;
     if (!activeCase) {
       setOverview(null);
       return;
@@ -643,63 +742,39 @@ function App() {
 
     let stopped = false;
     const casePath = activeCase.path;
-    Promise.allSettled([
-      invoke<Overview>("investigation_overview", { casePath }),
-      invoke<Finding[]>("list_findings", { casePath }),
-      invoke<DetectionLead[]>("list_detection_leads", { casePath }),
-      invoke<GeneratedReport[]>("list_generated_reports", { casePath }),
-    ]).then(([overviewResult, findingsResult, leadsResult, reportsResult]) => {
-      if (stopped) return;
-      setOverview(
-        overviewResult.status === "fulfilled" ? overviewResult.value : null,
-      );
-      setFindings(
-        findingsResult.status === "fulfilled" ? findingsResult.value : [],
-      );
-      setDetectionLeads(
-        leadsResult.status === "fulfilled" ? leadsResult.value : [],
-      );
-      setGeneratedReports(
-        reportsResult.status === "fulfilled" ? reportsResult.value : [],
-      );
+    invoke<Finding[]>("list_findings", { casePath }).then((items) => {
+      if (!stopped) setFindings(items);
+    }).catch(() => {
+      if (!stopped) setFindings([]);
     });
+    return () => { stopped = true; };
+  }, [activeCase]);
 
-    return () => {
-      stopped = true;
-    };
-  }, [activeCase?.path]);
+  // Report selection uses whole-case totals, independent of the matches page.
+  useEffect(() => {
+    if (!activeCase || view !== "report" || reportTab !== "build") return;
+    let stale = false;
+    setLeadCounts(null);
+    setCountError("");
+    invoke<LeadCounts>("detection_counts", { casePath: activeCase.path })
+      .then((counts) => { if (!stale) setLeadCounts(counts); })
+      .catch((error) => { if (!stale) setCountError(String(error)); });
+    return () => { stale = true; };
+  }, [activeCase, view, reportTab, scanRevision]);
 
-  async function loadInvestigation(target: "explorer" | "connections") {
-    if (!activeCase) return;
-    setView(target);
-    setBusy(true);
-    try {
-      const summary = await invoke<Overview>("investigation_overview", {
-        casePath: activeCase.path,
-      });
-      setOverview(summary);
-      if (target === "explorer") {
-        const page = await invoke<EventPage>("explore_events", {
-          casePath: activeCase.path,
-          filter: eventFilter,
-        });
-        setEventPage(page);
-        setEvents(page.rows);
-      } else
-        setRelationships(
-          await invoke<Relationship[]>("relationship_edges", {
-            casePath: activeCase.path,
-            limit: 500,
-          }),
-        );
-    } catch (error) {
-      if (target === "explorer") setEvents([]);
-      else setRelationships([]);
-      setMessage(String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    if (!activeCase || view !== "connections" || relationships) return;
+    let stale = false;
+    setEdgeError("");
+    invoke<Relationship[]>("relationship_edges", {
+      casePath: activeCase.path, limit: 500,
+    }).then((edges) => {
+      if (!stale) setRelationships(edges);
+    }).catch((error) => {
+      if (!stale) setEdgeError(String(error));
+    });
+    return () => { stale = true; };
+  }, [activeCase, view, dataRevision, relationships]);
 
   async function refreshFindings() {
     if (!activeCase) return;
@@ -712,45 +787,68 @@ function App() {
       setMessage(String(error));
     }
   }
-  async function loadDetections() {
-    if (!activeCase) return;
-    setView("detections");
+  async function previewSystem() {
+    if (busy || running || !activeCase || !scanPath) return;
+    setScanError("");
+    setPreviewing(true);
     try {
-      const [status, leads] = await Promise.all([
-        invoke<DetectionStatus>("detection_status"),
-        invoke<DetectionLead[]>("list_detection_leads", {
-          casePath: activeCase.path,
-        }),
-      ]);
-      setDetectionStatus(status);
-      setDetectionLeads(leads);
+      const profile = await invoke<EvidenceProfile>("evidence_profile", {
+        casePath: activeCase.path,
+        evidencePath: scanPath,
+      });
+      if (currentCase.current !== activeCase) return;
+      setPreview({ path: scanPath, profile });
+      setMessage(
+        `Evidence OS · ${profile.system}. ${profile.evtx.toLocaleString()} EVTX files and ${profile.mft.toLocaleString()} MFT files. No rules were run.`,
+      );
     } catch (error) {
-      setMessage(String(error));
+      if (currentCase.current === activeCase) {
+        setScanError(String(error));
+        setMessage("Could not check the evidence OS.");
+      }
+    } finally {
+      setPreviewing(false);
     }
   }
+
   async function runDetections() {
-    if (!activeCase || !evidencePath.trim()) return;
-    localStorage.setItem(
-      `vamphunt:evidence:${activeCase.path}`,
-      evidencePath.trim(),
-    );
-    setBusy(true);
-    setMessage(
-      "Analyzing case evidence with file, event, artifact, and correlation rules...",
-    );
+    if (busy || running || !activeCase || !scanPath) return;
+    setScanError("");
+    setScanStage("Starting scan");
+    let finished = false;
+    setMessage("Checking the selected evidence and choosing compatible rules…");
     try {
+      const onProgress = new Channel<string>((stage) => {
+        if (!finished && currentCase.current === activeCase) setScanStage(stage);
+      });
       const result = await invoke<DetectionRunSummary>("run_detection_scan", {
         casePath: activeCase.path,
-        evidencePath,
+        evidencePath: scanPath,
+        allYara,
+        onProgress,
       });
+      if (currentCase.current !== activeCase) return;
+      setLastScan({ path: scanPath, result });
+      setPreview(null);
+      const issues = result.folders?.reduce((n, f) => n + f.issue_count, 0) ?? 0;
       setMessage(
-        `Analysis completed: ${result.total_new_leads.toLocaleString()} new leads from ${result.files_considered.toLocaleString()} files and ${result.evtx_files.toLocaleString()} EVTX files.`,
+        `Analysis completed. ${result.total_new_leads.toLocaleString()} new leads from ${result.files_considered.toLocaleString()} files. ` +
+        (result.yara.excluded
+          ? `${result.yara.excluded.toLocaleString()} YARA rules excluded by OS.`
+          : `Full YARA pack. ${result.yara.reason}.`) +
+        (issues ? ` Check Last scan for ${issues} rule folder ${issues === 1 ? "issue" : "issues"}.` : ""),
       );
-      await loadDetections();
     } catch (error) {
-      setMessage(String(error));
+      if (currentCase.current === activeCase) {
+        setScanError(String(error));
+        setMessage("Analysis stopped. Review the error in Rule matches.");
+      }
     } finally {
-      setBusy(false);
+      finished = true;
+      setScanStage("");
+      // A later engine may fail after an earlier layer saved valid leads.
+      setLeadCounts(null);
+      setScanRevision((value) => value + 1);
     }
   }
   async function createFinding() {
@@ -782,19 +880,13 @@ function App() {
             !includeReportFindings || !reportSeverities.includes(item.severity),
         )
         .map((item) => item.id);
-      const excludedLeadIds = detectionLeads
-        .filter(
-          (item) =>
-            !includeReportLeads || !reportSeverities.includes(item.severity),
-        )
-        .map((item) => item.id);
       const path = await invoke<string>("generate_html_report", {
         casePath: activeCase.path,
         excludedFindingIds,
-        excludedLeadIds,
+        excludedLeadIds: [],
+        leadSeverities: includeReportLeads ? reportSeverities : [],
       });
       await refreshGeneratedReports();
-      setReportTab("generated");
       setMessage(`Report saved: ${path}`);
     } catch (error) {
       setMessage(String(error));
@@ -805,13 +897,11 @@ function App() {
   async function refreshGeneratedReports() {
     if (!activeCase) return;
     try {
-      setGeneratedReports(
-        await invoke<GeneratedReport[]>("list_generated_reports", {
-          casePath: activeCase.path,
-        }),
-      );
+      const reports = await invoke<GeneratedReport[]>("list_generated_reports", {
+        casePath: activeCase.path,
+      });
+      if (currentCase.current === activeCase) setGeneratedReports(reports);
     } catch (error) {
-      setGeneratedReports([]);
       setMessage(String(error));
     }
   }
@@ -820,17 +910,14 @@ function App() {
     setView("report");
     setReportTab(tab);
     try {
-      const [allFindings, allLeads, allReports] = await Promise.all([
+      const [allFindings, allReports] = await Promise.all([
         invoke<Finding[]>("list_findings", { casePath: activeCase.path }),
-        invoke<DetectionLead[]>("list_detection_leads", {
-          casePath: activeCase.path,
-        }),
         invoke<GeneratedReport[]>("list_generated_reports", {
           casePath: activeCase.path,
         }),
       ]);
+      if (currentCase.current !== activeCase) return;
       setFindings(allFindings);
-      setDetectionLeads(allLeads);
       setGeneratedReports(allReports);
     } catch (error) {
       setMessage(String(error));
@@ -855,10 +942,71 @@ function App() {
     });
     localStorage.removeItem(`vamphunt:evidence:${value.path}`);
   }
-  function loadEvidencePath(value: CaseSummary) {
+  // Read the case records together before displaying the workflow. Reopening
+  // never walks raw evidence or starts a parser or rule engine.
+  async function activateCase(value: CaseSummary, restore = true) {
+    const args = { casePath: value.path };
+    let discovery: SavedEvidence | null = null;
+    let history: ParserJob[] | null = null;
+    let summary: Overview | null = null;
+    let reports: GeneratedReport[] = [];
+    const unavailable: string[] = [];
+    if (restore) {
+      setMessage("Loading saved investigation…");
+      const [evidence, jobs, overview, outputs] = await Promise.allSettled([
+        invoke<SavedEvidence | null>("restore_evidence", args),
+        invoke<ParserJob[]>("list_parser_jobs", args),
+        invoke<Overview>("investigation_overview", args),
+        invoke<GeneratedReport[]>("list_generated_reports", args),
+      ]);
+      if (evidence.status === "fulfilled") discovery = evidence.value;
+      else unavailable.push("saved inventory");
+      if (jobs.status === "fulfilled") history = jobs.value;
+      else unavailable.push("job history");
+      if (overview.status === "fulfilled") summary = overview.value;
+      else if (history?.some((job) => job.status === "completed"))
+        unavailable.push("investigation database");
+      if (outputs.status === "fulfilled") reports = outputs.value;
+      else unavailable.push("report list");
+    }
+    const root = `${value.path}\\EVIDENCE`;
     const saved = localStorage.getItem(`vamphunt:evidence:${value.path}`);
-    setEvidencePath(saved || `${value.path}\\EVIDENCE`);
+    const hint =
+      saved &&
+      (saved === root || saved.startsWith(root + "\\")) &&
+      !saved.split(/[\\/]/).includes("..")
+        ? saved
+        : root;
+    const path = discovery?.path ?? (restore ? hint : root);
+    currentCase.current = value;
+    setActiveCase(value);
+    setJobs(history ?? []);
+    setParserError(undefined);
+    setSavedEvidence(discovery);
+    setScanError("");
+    setLastScan(null);
+    setPreview(null);
+    setAllYara(false);
+    setOverview(summary);
+    setGeneratedReports(reports);
+    setRestored(
+      restore
+        ? { path, ...restoredProgress(history, summary?.events ?? 0, !!discovery) }
+        : null,
+    );
+    setEvidencePath(path);
+    setMessage(
+      `${restore ? "Opened" : "Created"} ${value.id}` +
+      (unavailable.length ? `. Could not load ${unavailable.join(", ")}.` : ""),
+    );
   }
+
+  function changeEvidencePath(path: string) {
+    setEvidencePath(path);
+    setScanError("");
+    setParserError(undefined);
+  }
+
   async function exportTimeline() {
     if (!activeCase) return;
     setBusy(true);
@@ -867,7 +1015,6 @@ function App() {
         casePath: activeCase.path,
       });
       await refreshGeneratedReports();
-      setReportTab("generated");
       setMessage(`Timeline CSV saved: ${path}`);
     } catch (error) {
       setMessage(String(error));
@@ -952,34 +1099,38 @@ function App() {
       setMessage(String(error));
     }
   }
-  function toggleEvent(id: number) {
+  const toggleEvent = useCallback((id: number) => {
     setSelectedEvents((current) =>
       current.includes(id)
         ? current.filter((value) => value !== id)
         : [...current, id],
     );
-  }
-  async function inspectEvent(id: number) {
+  }, []);
+  const inspectEvent = useCallback(async (id: number) => {
     if (!activeCase) return;
+    const request = ++sourceRequest.current;
     try {
-      setSourceRecord(
-        await invoke<SourceRecord>("event_source_record", {
-          casePath: activeCase.path,
-          eventId: id,
-        }),
-      );
+      const record = await invoke<SourceRecord>("event_source_record", {
+        casePath: activeCase.path, eventId: id,
+      });
+      if (request === sourceRequest.current) {
+        setOriginalTimes(false);
+        setSourceRecord(record);
+      }
     } catch (error) {
-      setMessage(String(error));
+      if (request === sourceRequest.current) setMessage(String(error));
     }
-  }
+  }, [activeCase]);
 
-  async function refreshOverview(casePath: string) {
-    try {
-      setOverview(
-        await invoke<Overview>("investigation_overview", { casePath }),
-      );
-    } catch {
-      setOverview(null);
+  async function refreshOverview(value: CaseSummary) {
+    const summary = await invoke<Overview>("investigation_overview", {
+      casePath: value.path,
+    });
+    if (currentCase.current === value) {
+      setOverview(summary);
+      setFilterOptions(emptyOptions);
+      setRelationships(null);
+      setDataRevision((revision) => revision + 1);
     }
   }
 
@@ -991,13 +1142,10 @@ function App() {
         name: caseName,
         examiner,
       });
-      setActiveCase(result);
-      loadEvidencePath(result);
+      await activateCase(result, false);
       rememberCase(result);
       setOpenPath(result.path);
       setCaseAction("none");
-      await refreshOverview(result.path);
-      setMessage(`Created ${result.id}`);
     } catch (error) {
       setMessage(String(error));
     } finally {
@@ -1011,12 +1159,9 @@ function App() {
       const result = await invoke<CaseSummary>("open_case", {
         casePath: openPath,
       });
-      setActiveCase(result);
-      loadEvidencePath(result);
+      await activateCase(result);
       rememberCase(result);
       setCaseAction("none");
-      await refreshOverview(result.path);
-      setMessage(`Opened ${result.id}`);
     } catch (error) {
       setMessage(String(error));
     } finally {
@@ -1026,31 +1171,49 @@ function App() {
 
   async function discover() {
     if (!activeCase) return;
-    setBusy(true);
+    setValidating(true);
+    setScanError("");
+    setParserError(undefined);
     try {
       setMessage(
-        "Copying evidence into the active case and recording SHA-256 values...",
+        reviewingSavedEvidence
+          ? "Refreshing the artifact list from case evidence…"
+          : "Copying evidence into the active case and recording SHA-256 values...",
       );
-      const imported = await invoke<EvidenceImport>("import_evidence", {
-        casePath: activeCase.path,
-        sourcePath: evidencePath,
-      });
-      setEvidencePath(imported.path);
+      const imported = reviewingSavedEvidence
+        ? null
+        : await invoke<EvidenceImport>("import_evidence", {
+            casePath: activeCase.path,
+            sourcePath: evidencePath,
+          });
+      const directory = imported?.path ?? evidencePath;
       const result = await invoke<Inventory>("inventory_evidence", {
-        casePath: imported.path,
+        casePath: directory,
+        investigationPath: activeCase.path,
       });
-      setInventory(result);
-      localStorage.setItem(
-        `vamphunt:evidence:${activeCase.path}`,
-        imported.path,
-      );
+      if (!result.has_readable_evidence) {
+        if (evidence) setSavedEvidence({ ...evidence, available: false });
+        setMessage("No readable evidence files found. Choose a folder containing collected files.");
+        return;
+      }
+      setEvidencePath(directory);
+      setLastScan(null);
+      setPreview(null);
+      setSavedEvidence({ path: directory, inventory: result, available: true });
+      localStorage.setItem(`vamphunt:evidence:${activeCase.path}`, directory);
+      const source = imported && !imported.reused
+        ? `Imported and hashed ${imported.files.toLocaleString()} files (${humanSize(imported.bytes)}).`
+        : "Using case evidence.";
       setMessage(
-        `${imported.reused ? "Using case evidence." : `Imported and hashed ${imported.files.toLocaleString()} files (${humanSize(imported.bytes)}).`} ${result.artifacts.length.toLocaleString()} supported artifacts found.${result.unreadable ? ` ${result.unreadable.toLocaleString()} files could not be read.` : ""}`,
+        `${source} ${result.artifacts.length.toLocaleString()} supported artifacts found.` +
+        (result.unreadable ? ` ${result.unreadable.toLocaleString()} files could not be read.` : "") +
+        (result.save_warning ? ` ${result.save_warning}` : ""),
       );
     } catch (error) {
+      if (evidence) setSavedEvidence({ ...evidence, available: false });
       setMessage(String(error));
     } finally {
-      setBusy(false);
+      setValidating(false);
     }
   }
 
@@ -1060,20 +1223,18 @@ function App() {
       return;
     }
     setBusy(true);
+    setParserError(undefined);
     setMessage(`Running ${item.parser}…`);
     try {
       const result = await executeParser(item);
+      if (result.status === "completed") await refreshOverview(activeCase);
       setMessage(
         result.status === "completed"
           ? `Completed and normalized: ${result.output}`
-          : `Parser failed. Review the case audit record.`,
+          : result.status === "cancelled"
+            ? "Parser cancelled."
+            : "Parser failed. Review the case audit record.",
       );
-      if (result.status === "completed")
-        setOverview(
-          await invoke<Overview>("investigation_overview", {
-            casePath: activeCase.path,
-          }),
-        );
     } catch (error) {
       setMessage(String(error));
     } finally {
@@ -1081,19 +1242,22 @@ function App() {
     }
   }
 
-  async function executeParser(item: Artifact) {
+  async function executeParser(item: Artifact, jobId: string = crypto.randomUUID()) {
     if (!activeCase) throw new Error("Create or open a case first.");
-    const jobId = crypto.randomUUID();
+    if (!parserReady) throw new Error("Restore Vamparser in Updates before parsing.");
     setActiveJobId(jobId);
     try {
       return await invoke<ParserResult>("run_parser", {
         casePath: activeCase.path,
         evidencePath,
         inputPath: item.path,
-        parserPath,
         parser: item.parser,
         jobId,
       });
+    } catch (error) {
+      setParserError("Failed");
+      void updates.refreshParser();
+      throw error;
     } finally {
       setActiveJobId((current) => (current === jobId ? null : current));
     }
@@ -1104,12 +1268,9 @@ function App() {
       const result = await invoke<CaseSummary>("open_case", {
         casePath: item.path,
       });
-      setActiveCase(result);
-      loadEvidencePath(result);
+      await activateCase(result);
       rememberCase(result);
       setOpenPath(result.path);
-      await refreshOverview(result.path);
-      setMessage(`Opened ${result.id}`);
     } catch (error) {
       const reason = String(error);
       if (reason.includes("not a VampHunt case")) {
@@ -1147,7 +1308,7 @@ function App() {
       forgetRecentCase(target);
       if (activeCase?.path === target.path) {
         setActiveCase(null);
-        setInventory(null);
+        setSavedEvidence(null);
         setView("case");
       }
       setCaseToDelete(null);
@@ -1158,7 +1319,7 @@ function App() {
         forgetRecentCase(target);
         if (activeCase?.id === target.id) {
           setActiveCase(null);
-          setInventory(null);
+          setSavedEvidence(null);
           setView("case");
         }
         setCaseToDelete(null);
@@ -1170,38 +1331,67 @@ function App() {
       setBusy(false);
     }
   }
-  async function applyEventFilter(next: EventFilter = eventFilter) {
+  const requestPage = useCallback(async (next: EventFilter) => {
     if (!activeCase) return;
-    setView("explorer");
-    setEventFilter(next);
-    setBusy(true);
+    const requestId = crypto.randomUUID();
+    eventRequest.current = requestId;
+    setLoadingEvents(true);
+    setEventError("");
     try {
       const page = await invoke<EventPage>("explore_events", {
-        casePath: activeCase.path,
-        filter: next,
+        casePath: activeCase.path, filter: next, requestId,
       });
+      if (eventRequest.current !== requestId || currentCase.current !== activeCase) return;
+      lastFilter.current = next;
       setEventPage(page);
-      setEvents(page.rows);
     } catch (error) {
-      setMessage(String(error));
+      if (eventRequest.current === requestId) setEventError(String(error));
     } finally {
-      setBusy(false);
+      if (eventRequest.current === requestId) {
+        eventRequest.current = null;
+        setLoadingEvents(false);
+      }
     }
+  }, [activeCase]);
+
+  function applyEventFilter(next: EventFilter) {
+    setEventFilter(next);
+    void requestPage(next);
   }
-  async function loadExplorer() {
-    if (!activeCase) return;
-    setView("explorer");
-    try {
-      setFilterOptions(
-        await invoke<EventFilterOptions>("event_filter_options", {
-          casePath: activeCase.path,
-        }),
-      );
-      await applyEventFilter({ ...eventFilter, page: 0 });
-    } catch (error) {
-      setMessage(String(error));
+
+  const stopSearch = useCallback(() => {
+    const requestId = eventRequest.current;
+    if (requestId) {
+      eventRequest.current = null;
+      setLoadingEvents(false);
+      void invoke("cancel_event_search", { requestId }).catch(() => undefined);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    if (view !== "explorer" || !activeCase) return;
+    if(inspected.current!=null){void inspectEvent(inspected.current);inspected.current=undefined;}
+    void requestPage(lastFilter.current);
+    return () => {
+      sourceRequest.current++;
+      stopSearch();
+    };
+  }, [activeCase, view, dataRevision, requestPage, stopSearch]);
+
+  // Distinct values can require a full table scan. Never gate the first
+  // page on them and reuse the lists until the next parser commit.
+  useEffect(() => {
+    if (!activeCase || view !== "explorer" || !showFilters || filterOptions !== emptyOptions) return;
+    let stale = false;
+    setLoadingOptions(true);
+    setOptionError("");
+    invoke<EventFilterOptions>("event_filter_options", { casePath: activeCase.path })
+      .then((options) => { if (!stale) setFilterOptions(options); })
+      .catch((error) => { if (!stale) setOptionError(String(error)); })
+      .finally(() => { if (!stale) setLoadingOptions(false); });
+    return () => { stale = true; };
+  }, [activeCase, view, showFilters, filterOptions, dataRevision]);
+
   function toggleColumn(column: string) {
     setVisibleColumns((current) =>
       current.includes(column)
@@ -1237,13 +1427,10 @@ function App() {
         archivePath: importPath,
         casesRoot,
       });
-      setActiveCase(result);
-      loadEvidencePath(result);
+      await activateCase(result);
       rememberCase(result);
       setOpenPath(result.path);
       setCaseAction("none");
-      await refreshOverview(result.path);
-      setMessage(`Imported and opened ${result.id}`);
     } catch (error) {
       setMessage(String(error));
     } finally {
@@ -1265,7 +1452,7 @@ function App() {
   }
 
   async function parseDiscovered() {
-    if (!activeCase || !inventory) return;
+    if (!activeCase || !inventory || !parserReady) return;
     const directoryParsers = new Set([
       "evtx",
       "prefetch",
@@ -1288,34 +1475,41 @@ function App() {
       setMessage("No supported artifacts are ready to parse.");
       return;
     }
-    setBusy(true);
+    setBatchRunning(true);
+    setParserError(undefined);
+    const batch = crypto.randomUUID();
     let completed = 0;
+    let cancelled = false;
     const failed: string[] = [];
     try {
       for (let index = 0; index < tasks.length; index += 1) {
         const task = tasks[index];
         setMessage(`Parsing ${index + 1} of ${tasks.length}: ${task.kind}`);
         try {
-          const result = await executeParser(task);
+          const result = await executeParser(
+            task,
+            batchJobId(batch, tasks.length, index),
+          );
           if (result.status === "completed") completed += 1;
-          else if (result.status === "cancelled") break;
-          else failed.push(task.kind);
+          else if (result.status === "cancelled") {
+            cancelled = true;
+            break;
+          } else failed.push(task.kind);
         } catch {
           failed.push(task.kind);
         }
       }
-      if (completed)
-        setOverview(
-          await invoke<Overview>("investigation_overview", {
-            casePath: activeCase.path,
-          }),
-        );
+      if (completed) await refreshOverview(activeCase);
       const suffix = failed.length
         ? ` ${failed.length} failed; review the audit records.`
         : "";
-      setMessage(`${completed} parser jobs completed.${suffix}`);
+      setMessage(
+        `${completed} parser jobs completed.${suffix}${cancelled ? " Batch cancelled." : ""}`,
+      );
+    } catch (error) {
+      setMessage(String(error));
     } finally {
-      setBusy(false);
+      setBatchRunning(false);
     }
   }
 
@@ -1327,142 +1521,63 @@ function App() {
     (eventFilter.from_utc ? 1 : 0) +
     (eventFilter.to_utc ? 1 : 0);
 
-  const leadSeverityCounts = detectionLeads.reduce<Record<string, number>>(
-    (counts, lead) => {
-      const severity = lead.severity.toLowerCase();
-      counts[severity] = (counts[severity] ?? 0) + 1;
-      return counts;
-    },
-    {},
-  );
+  const { reportSeverityCounts, includedReportFindings, includedReportLeads } = useMemo(() => {
+    const counts = includeReportLeads ? leadCounts?.levels ?? {} : {};
+    const reportSeverityCounts = { ...counts };
+    let includedReportFindings = 0;
+    if (includeReportFindings) {
+      for (const { severity } of findings) {
+        reportSeverityCounts[severity] = (reportSeverityCounts[severity] ?? 0) + 1;
+        if (reportSeverities.includes(severity)) includedReportFindings++;
+      }
+    }
+    const includedReportLeads = reportSeverities.reduce(
+      (total, level) => total + (counts[level] ?? 0), 0,
+    );
+    return { reportSeverityCounts, includedReportFindings, includedReportLeads };
+  }, [findings, leadCounts, includeReportFindings, includeReportLeads, reportSeverities]);
+  const includedReportItems = includedReportFindings + includedReportLeads;
+  const excludedReportItems = findings.length + (leadCounts?.total ?? 0) - includedReportItems;
 
-  const visibleDetectionLeads = detectionLeads.filter((lead) => {
-    const severityMatches =
-      leadSeverity === "All" ||
-      lead.severity.toLowerCase() === leadSeverity.toLowerCase();
-    const query = leadSearch.trim().toLowerCase();
-    const queryMatches =
-      !query ||
-      `${lead.title} ${lead.target} ${lead.engine} ${lead.rule_id} ${lead.source}`
-        .toLowerCase()
-        .includes(query);
-    return severityMatches && queryMatches;
+  const progress = useMemo(
+    () => parserProgress(jobs, evidencePath),
+    [jobs, evidencePath],
+  );
+  const running = batchRunning || !!activeJobId || progress.running;
+  const activeJob = activeJobId ? jobs.find((job) => job.job_id === activeJobId) : undefined;
+  const reviewingSavedEvidence = !!evidence || (!!restored?.validated && restored.path === evidencePath);
+  const completed = workflowProgress({
+    caseOpen: !!activeCase,
+    validated: inventory?.has_readable_evidence === true || reviewingSavedEvidence || !!restored?.parsed,
+    parsed: progress.complete || !!restored?.parsed,
+    relationships: overview?.relationships ?? 0,
+    reports: generatedReports,
   });
-
-  const reportCandidates = [
-    ...(includeReportFindings ? findings : []),
-    ...(includeReportLeads ? detectionLeads : []),
-  ];
-  const reportSeverityCounts = reportCandidates.reduce<Record<string, number>>(
-    (counts, item) => {
-      counts[item.severity] = (counts[item.severity] ?? 0) + 1;
-      return counts;
-    },
-    {},
-  );
-  const includedReportFindings = includeReportFindings
-    ? findings.filter((item) => reportSeverities.includes(item.severity))
-    : [];
-  const includedReportLeads = includeReportLeads
-    ? detectionLeads.filter((item) => reportSeverities.includes(item.severity))
-    : [];
-  const includedReportItems =
-    includedReportFindings.length + includedReportLeads.length;
-  const excludedReportItems =
-    findings.length + detectionLeads.length - includedReportItems;
-
-  const savedEvidencePath = activeCase
-    ? localStorage.getItem(`vamphunt:evidence:${activeCase.path}`)
-    : null;
-  const hasEvidence = Boolean(
-    activeCase &&
-      ((inventory?.files ?? 0) > 0 ||
-        jobs.length > 0 ||
-        (overview?.events ?? 0) > 0 ||
-        detectionLeads.length > 0 ||
-        savedEvidencePath),
-  );
   const hasParsedRecords = Boolean(
     activeCase &&
       ((overview?.events ?? 0) > 0 ||
-        jobs.some(
-          (job) => job.status === "completed" && job.normalized_events > 0,
-        )),
+        jobs.some((job) => job.status === "completed" && job.normalized_events > 0)),
   );
-  const hasReviewMaterial = Boolean(
-    hasParsedRecords || findings.length > 0 || detectionLeads.length > 0,
-  );
-  const pipelineViews: PipelineView[] = [
-    "case",
-    "evidence",
-    "jobs",
-    "connections",
-    "report",
-  ];
-  const isPipelineView = pipelineViews.includes(view as PipelineView);
-  const suggestedPipelineView: PipelineView = !activeCase
-    ? "case"
-    : !hasEvidence
-      ? "evidence"
-    : !hasParsedRecords
-      ? "jobs"
-      : "report";
-  const currentPipelineView = isPipelineView
-    ? (view as PipelineView)
-    : suggestedPipelineView;
-  const pipelineSteps: Array<{
-    id: PipelineView;
-    label: string;
-    complete: boolean;
-    available: boolean;
-    unavailableReason?: string;
-    open: () => void | Promise<void>;
-  }> = [
-    {
-      id: "case",
-      label: "Case",
-      complete: Boolean(activeCase),
-      available: true,
-      open: () => setView("case"),
-    },
-    {
-      id: "evidence",
-      label: "Evidence",
-      complete: hasEvidence,
-      available: Boolean(activeCase),
-      unavailableReason: "Open a case first",
-      open: () => setView("evidence"),
-    },
-    {
-      id: "jobs",
-      label: "Parser jobs",
-      complete: hasParsedRecords,
-      available: Boolean(activeCase && hasEvidence),
-      unavailableReason: "Add evidence first",
-      open: () => setView("jobs"),
-    },
-    {
-      id: "connections",
-      label: "Connections",
-      complete: Boolean((overview?.relationships ?? 0) > 0),
-      available: hasParsedRecords,
-      unavailableReason: "Parse evidence first",
-      open: () => loadInvestigation("connections"),
-    },
-    {
-      id: "report",
-      label: "Report",
-      complete: generatedReports.length > 0,
-      available: Boolean(activeCase && hasReviewMaterial),
-      unavailableReason: "No results to report yet",
-      open: () => loadReport(),
-    },
-  ];
+
+  function selectStage(stage: Stage) {
+    if (stage === "report") void loadReport();
+    else setView(stage);
+  }
 
   return (
     <div className="app-frame">
-      <WindowTitleBar />
-      <main className="shell">
+      <WindowTitleBar onClose={() => exitDialog.current?.showModal()} />
+      <ExitConfirmation
+        dialogRef={exitDialog}
+        activity={
+          running ? "Parser jobs are running."
+          : scanStage ? "A rule scan is running."
+          : updates.task && updates.task !== "check" ? "An update is in progress."
+          : busy ? "Work is still in progress."
+          : undefined
+        }
+      />
+      <main className={"shell"+(showUpdates?" showing-updates":"")} {...(restarting?{inert:""}:{})}>
       <aside>
         <div className="brand">
           <div className="mark">
@@ -1473,95 +1588,58 @@ function App() {
             <span>Evidence into answers</span>
           </div>
         </div>
-        <nav className="sidebar-nav" aria-label="Case navigation">
-          <div className="nav-section-label">CASE FLOW</div>
-          <ol className="case-stepper">
-            {pipelineSteps.map((step) => {
-              const current = currentPipelineView === step.id;
-              const suggested = current && !isPipelineView;
-              const state = current
-                ? suggested
-                  ? "suggested"
-                  : "current"
-                : step.complete
-                  ? "complete"
-                  : step.available
-                    ? "available"
-                    : "locked";
-              const status = current
-                ? suggested
-                  ? "Next"
-                  : "Current"
-                : step.complete
-                  ? "Done"
-                  : !step.available
-                    ? step.unavailableReason
-                    : "";
-              return (
-                <li key={step.id} className={`step-${state}`}>
-                  <button
-                    disabled={!step.available}
-                    title={!step.available ? step.unavailableReason : undefined}
-                    aria-current={current && !suggested ? "step" : undefined}
-                    onClick={() => void step.open()}
-                  >
-                    <span className="step-marker" aria-hidden="true">
-                      {step.complete && !current ? <Check size={10} /> : null}
-                    </span>
-                    <span className="step-label">
-                      <strong>{step.label}</strong>
-                      {status ? <small>{status}</small> : null}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-
-          <div className="nav-section-label tools-label">TOOLS</div>
+        <nav className="sidebar-nav" aria-label="Case navigation" onClickCapture={e=>{
+          if((e.target as HTMLElement).closest("button:not(:disabled)"))setShowUpdates(false);
+        }}>
+          <WorkflowNav
+            key={activeCase && restored ? activeCase.path : "new"}
+            selected={view}
+            completed={completed}
+            running={running}
+            validating={validating}
+            parserMessage={parserError ?? progress.message}
+            onSelect={selectStage}
+          />
+          <div className="nav-section-label tools-label">Tools</div>
           <div className="tool-links">
             <button
               disabled={!hasParsedRecords}
-              title={
-                !activeCase
-                  ? "Open a case first"
-                  : !hasParsedRecords
-                    ? "Parse evidence before opening Event explorer"
-                    : undefined
-              }
+              title={!hasParsedRecords ? "Parse evidence before opening Event explorer" : undefined}
               className={view === "explorer" ? "active" : ""}
-              onClick={loadExplorer}
+              aria-current={view === "explorer" ? "page" : undefined}
+              onClick={() => setView("explorer")}
             >
-              <Database size={16} />
-              <span>
-                <strong>Event explorer</strong>
-                {!hasParsedRecords ? <small>Available after parsing</small> : null}
-              </span>
+              <Database size={16} aria-hidden="true" />
+              Event explorer
+              {!hasParsedRecords && <LockKeyhole size={13} aria-hidden="true" />}
             </button>
             <button
               disabled={!activeCase}
-              title={!activeCase ? "Open a case first" : undefined}
+              title={activeCase ? "Scan or review leads" : "Open a case first"}
               className={view === "detections" ? "active" : ""}
-              onClick={loadDetections}
+              aria-current={view === "detections" ? "page" : undefined}
+              onClick={() => setView("detections")}
             >
-              <Radar size={16} />
-              <span>
-                <strong>Rule matches</strong>
-                <small>Scan or review leads</small>
-              </span>
+              {scanStage ? <LoaderCircle className="scan-spinner" size={16} aria-hidden="true" /> : <Radar size={16} aria-hidden="true" />}
+              Rule matches
+              {!activeCase && <LockKeyhole size={13} aria-hidden="true" />}
             </button>
           </div>
         </nav>
-        <div className="parser-status">
-          {capabilities.length > 0 ? <Check size={14} /> : <X size={14} />}
+        <button className="updates-nav" aria-current={showUpdates?"page":undefined} onClick={()=>setShowUpdates(!showUpdates)}>
+          <RefreshCw size={15} className={updates.task?"scan-spinner":""}/>Updates
+          {updates.staged?<b>Restart</b>:updates.count>0?<b>{updates.count}</b>:updates.items.some(i=>i.status==="error")?<b>!</b>:null}
+        </button>
+        <button type="button" className={"parser-status"+(parserReady?"":" needs-parser")} title="Manage Vamparser in Updates" onClick={()=>setShowUpdates(true)}>
+          {parserReady ? <Check size={14} /> : <X size={14} />}
           <strong>
-            {capabilities.length > 0
+            {parserReady
               ? "Vamparser ready"
-              : "Vamparser unavailable"}
+              : updates.task==="vamparser"?"Installing Vamparser":updates.parser?.state==="invalid"?"Repair Vamparser":updates.parser?.state==="missing"?"Install Vamparser":updates.parserError?"Check Vamparser":"Checking Vamparser…"}
           </strong>
-        </div>
+        </button>
       </aside>
-      <section className="workspace">
+      <section className="workspace" {...(showUpdates?{inert:""}:{})}>
         <header>
           <div>
             <small>INVESTIGATION</small>
@@ -1575,7 +1653,9 @@ function App() {
           {activeCase ? (
             <button
               className="case-switch"
+              disabled={busy}
               onClick={() => {
+                currentCase.current = null;
                 setActiveCase(null);
                 setView("case");
               }}
@@ -1831,36 +1911,43 @@ function App() {
                 <PathField
                   value={evidencePath}
                   placeholder="Folder containing collected artifacts"
-                  onChange={setEvidencePath}
+                  onChange={changeEvidencePath}
                   browseTitle="Choose collected evidence folder"
                   disabled={busy}
                   onError={setMessage}
                 />
-                <button disabled={busy} onClick={discover}>
-                  Import and discover
+                <button disabled={busy || !evidencePath.trim()} onClick={discover}>
+                  {reviewingSavedEvidence ? "Refresh inventory" : "Import and discover"}
                 </button>
-                {inventory && (
-                  <button disabled={busy} onClick={parseDiscovered}>
+                {inventory && inventory.artifacts.length > 0 && (
+                  <button disabled={busy || !parserReady} title={parserReady?undefined:"Restore Vamparser in Updates"} onClick={parseDiscovered}>
                     Parse discovered
                   </button>
                 )}
               </div>
-              <label>VAMPARSER</label>
-              <PathField
-                value={parserPath}
-                onChange={setParserPath}
-                placeholder="Path to vamparser.exe"
-                browseTitle="Choose Vamparser executable"
-                directory={false}
-                extensions={["exe"]}
-                disabled={busy}
-                onError={setMessage}
-              />
+              {!parserReady && (updates.parser || updates.parserError) && <p>Parsing requires Vamparser. <button className="parser-hint" onClick={()=>setShowUpdates(true)}>Open Updates</button></p>}
+              {reviewingSavedEvidence && (
+                <p>
+                  {inventory
+                    ? "This list reflects the last successful discovery. Parsing requires access to the evidence files."
+                    : "No artifact list was saved. Refresh the inventory only if you need to run another parser."}
+                </p>
+              )}
               <p>{readablePath(message)}</p>
             </section>
             {inventory && (
               <section className="results">
-                <div className="result-summary">
+                <div className="result-summary evidence-summary">
+                  <div>
+                    <small>EVIDENCE OS</small>
+                    <strong>
+                      {preview?.path === evidencePath
+                        ? preview.profile.system
+                        : lastScan?.path === evidencePath
+                          ? lastScan.result.profile.system
+                          : inventory.profile?.checked ? inventory.profile.system : "Unchecked"}
+                    </strong>
+                  </div>
                   <div>
                     <small>FILES SCANNED</small>
                     <strong>{inventory.files.toLocaleString()}</strong>
@@ -1895,7 +1982,8 @@ function App() {
                       <span>{item.kind}</span>
                       <span>{humanSize(item.size)}</span>
                       <button
-                        disabled={busy || !item.parser}
+                        disabled={busy || !item.parser || !parserReady}
+                        title={parserReady?undefined:"Restore Vamparser in Updates"}
                         onClick={() => runParser(item)}
                       >
                         <Play size={13} />
@@ -1914,6 +2002,12 @@ function App() {
               <div>
                 <small>PARSER JOBS</small>
                 <h2>Processing history</h2>
+                {running && (
+                  <div className="load-status" role="status">
+                    <LoaderCircle size={14} />
+                    {activeJob?.message || "Preparing parser job…"}
+                  </div>
+                )}
               </div>
               {activeJobId && (
                 <button className="stop-job" onClick={cancelActiveJob}>
@@ -1938,7 +2032,7 @@ function App() {
                       <p>{job.message}</p>
                       <small>
                         {job.phase} ·{" "}
-                        {new Date(job.started_utc).toLocaleString()}
+                        <UtcTime value={job.started_utc} />
                         {job.normalized_events
                           ? ` · ${job.normalized_events.toLocaleString()} events`
                           : ""}
@@ -1954,172 +2048,36 @@ function App() {
           </section>
         )}
         {activeCase && view === "detections" && (
-          <section className="detection-console">
-            <div className="detection-statusbar">
-              <div className="engine-state">
-                <i className={detectionStatus?.ready ? "ready" : "offline"} />
-                <div>
-                  <strong>
-                    {detectionStatus?.ready
-                      ? "Detection engines ready"
-                      : "Rule engines unavailable"}
-                  </strong>
-                  <span>
-                    YARA · Hayabusa / Sigma · Chainsaw · VampHunt
-                    correlation
-                  </span>
-                </div>
-              </div>
-              <div className="detection-metrics">
-                <span>
-                  <small>FILE RULES</small>
-                  <b>{detectionStatus?.yara_rules.toLocaleString() ?? "—"}</b>
-                </span>
-                <span>
-                  <small>EVENT RULES</small>
-                  <b>
-                    {detectionStatus
-                      ? (
-                          detectionStatus.sigma_rules +
-                          detectionStatus.hayabusa_rules
-                        ).toLocaleString()
-                      : "—"}
-                  </b>
-                </span>
-                <span>
-                  <small>ARTIFACT RULES</small>
-                  <b>
-                    {detectionStatus
-                      ? (
-                          detectionStatus.chainsaw_rules +
-                          detectionStatus.correlation_rules
-                        ).toLocaleString()
-                      : "—"}
-                  </b>
-                </span>
-                <span>
-                  <small>SAVED LEADS</small>
-                  <b>{detectionLeads.length.toLocaleString()}</b>
-                </span>
-              </div>
-            </div>
-
-            <div className="scan-command">
-              <div className="scan-copy">
-                <strong>Analyze collected evidence</strong>
-                <span>
-                  Run the registered detection layers against this case and
-                  preserve matched source context.
-                </span>
-              </div>
-              <div className="scan-input">
-                <PathField
-                  value={evidencePath}
-                  onChange={setEvidencePath}
-                  placeholder="Collected evidence directory"
-                  aria-label="Evidence directory to scan"
-                  browseTitle="Choose evidence folder to analyze"
-                  disabled={busy}
-                  onError={setMessage}
-                />
-                <button
-                  disabled={
-                    busy || !detectionStatus?.ready || !evidencePath.trim()
-                  }
-                  onClick={runDetections}
-                >
-                  <Radar size={15} />
-                  Analyze evidence
-                </button>
-              </div>
-            </div>
-
-            <div className="lead-workbench">
-              <div className="lead-toolbar">
-                <div>
-                  <strong>Rule matches</strong>
-                  <span>
-                    Leads are triage signals. Confirm source evidence before
-                    creating a finding.
-                  </span>
-                </div>
-                <div className="lead-search">
-                  <Search size={14} />
-                  <input
-                    placeholder="Search rule, engine, target…"
-                    value={leadSearch}
-                    onChange={(event) => setLeadSearch(event.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="severity-tabs">
-                {["All", "Critical", "High", "Medium", "Low"].map((severity) => {
-                  const count =
-                    severity === "All"
-                      ? detectionLeads.length
-                      : (leadSeverityCounts[severity.toLowerCase()] ?? 0);
-                  return (
-                    <button
-                      key={severity}
-                      className={leadSeverity === severity ? "active" : ""}
-                      onClick={() => setLeadSeverity(severity)}
-                    >
-                      {severity}
-                      <span>{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <section className="lead-list-modern">
-                {visibleDetectionLeads.length === 0 ? (
-                  <p className="empty-state">
-                    No rule matches match the current view.
-                  </p>
-                ) : (
-                  visibleDetectionLeads.map((lead) => (
-                    <article
-                      className={`lead-row lead-${lead.severity.toLowerCase()}`}
-                      key={lead.id}
-                    >
-                      <div className="lead-severity-rail">
-                        <span>{lead.severity}</span>
-                      </div>
-                      <div className="lead-body">
-                        <div className="lead-titleline">
-                          <strong>{lead.title}</strong>
-                          <span className="lead-engine">{lead.engine}</span>
-                        </div>
-                        <code className="lead-target">{lead.target}</code>
-                        <div className="lead-meta">
-                          <span>
-                            Rule <b>{lead.rule_id}</b>
-                          </span>
-                          <span>{lead.source}</span>
-                          {lead.supporting_events > 0 && (
-                            <span>
-                              {lead.supporting_events.toLocaleString()} linked
-                              event
-                              {lead.supporting_events === 1 ? "" : "s"}
-                            </span>
-                          )}
-                        </div>
-                        <details className="lead-source">
-                          <summary>Inspect matched source</summary>
-                          <pre>{lead.raw}</pre>
-                        </details>
-                      </div>
-                    </article>
-                  ))
-                )}
-              </section>
-            </div>
-          </section>
+          <RuleMatches
+            key={activeCase.path}
+            casePath={activeCase.path}
+            lastFilter={lastLeadFilter}
+            scanStage={scanStage}
+            revision={scanRevision+updates.revision}
+            evidencePath={readablePath(scanPath)}
+            unavailable={evidence?.available === false}
+            refreshNeeded={reviewingSavedEvidence && !evidence}
+            onEvidence={() => selectStage("evidence")}
+            busy={busy || running}
+            scanError={scanError}
+            previewing={previewing}
+            onPreview={previewSystem}
+            profile={
+              preview?.path === scanPath ? preview.profile
+              : lastScan?.path === scanPath ? lastScan.result.profile
+              : inventory?.profile?.checked ? inventory.profile
+              : undefined
+            }
+            lastScan={lastScan?.path === scanPath ? lastScan.result : undefined}
+            allYara={allYara}
+            onAllYara={setAllYara}
+            onScan={runDetections}
+          />
         )}
         {activeCase && view === "explorer" && (
           <section
             className={`explorer-layout ${sourceRecord ? "with-source" : ""}`}
+            style={{ "--event-size": `${eventTextSize}px` } as React.CSSProperties}
           >
             <section className="explorer-workbench">
               <div className="explorer-commandbar">
@@ -2127,6 +2085,7 @@ function App() {
                   <Search size={15} />
                   <input
                     placeholder="Search across every normalized field"
+                    aria-label="Search events"
                     value={eventFilter.search}
                     onChange={(event) =>
                       setEventFilter({
@@ -2149,6 +2108,7 @@ function App() {
                 </button>
                 <button
                   className={`filter-toggle ${showFilters ? "active" : ""}`}
+                  aria-expanded={showFilters}
                   onClick={() => setShowFilters((value) => !value)}
                 >
                   <SlidersHorizontal size={14} />
@@ -2158,13 +2118,19 @@ function App() {
                   )}
                 </button>
                 <div className="event-command-meta">
-                  <b>{eventPage.total.toLocaleString()}</b>
+                  <b>{loadingEvents && eventPage === emptyPage ? "…" : eventPage.total.toLocaleString()}</b>
                   <span>normalized records</span>
                 </div>
               </div>
 
               {showFilters && (
                 <div className="filter-workbench">
+                  {loadingOptions && (
+                    <div className="load-status" role="status">
+                      <LoaderCircle size={13} /> Loading filter choices…
+                    </div>
+                  )}
+                  {optionError && <div className="load-status" role="alert">{optionError}</div>}
                   <div className="filter-grid">
                     <div className="filter-field">
                       <label>Artifact type</label>
@@ -2302,141 +2268,68 @@ function App() {
 
               <div className="event-context-strip">
                 <div className="event-view-stats">
-                  <span>
-                    Showing <b>{events.length.toLocaleString()}</b> rows
-                  </span>
-                  <i />
-                  <span>
-                    Page <b>{eventPage.page + 1}</b> of{" "}
-                    <b>
-                      {Math.max(
-                        1,
-                        Math.ceil(eventPage.total / eventPage.page_size),
-                      )}
-                    </b>
-                  </span>
-                  {selectedEvents.length > 0 && (
+                  {loadingEvents ? (
+                    <div className="load-status" role="status">
+                      <LoaderCircle size={14} />
+                      {events.length ? "Updating results…" : "Loading events…"}
+                      <button onClick={() => {
+                        stopSearch();
+                        setEventFilter(lastFilter.current);
+                      }}>Stop search</button>
+                    </div>
+                  ) : eventError ? (
+                    <div className="load-status" role="alert">{eventError}</div>
+                  ) : (
                     <>
-                      <i />
-                      <span className="selected-count">
-                        <b>{selectedEvents.length}</b> selected for findings
+                      <span>
+                        Showing <b>{events.length.toLocaleString()}</b> rows
                       </span>
+                      <i />
+                      <span>
+                        Page <b>{eventPage.page + 1}</b> of{" "}
+                        <b>
+                          {Math.max(1, Math.ceil(eventPage.total / eventPage.page_size)).toLocaleString()}
+                        </b>
+                      </span>
+                      {selectedEvents.length > 0 && (
+                        <>
+                          <i />
+                          <span className="selected-count">
+                            <b>{selectedEvents.length}</b> selected for findings
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
-                <div className="density-control">
-                  <span>Density</span>
-                  <button
-                    className={eventDensity === "compact" ? "active" : ""}
-                    onClick={() => setEventDensity("compact")}
-                  >
-                    Compact
-                  </button>
-                  <button
-                    className={eventDensity === "comfortable" ? "active" : ""}
-                    onClick={() => setEventDensity("comfortable")}
-                  >
-                    Comfortable
-                  </button>
+                <div className="event-display-controls">
+                  <EventTextSize value={eventTextSize} onChange={setEventTextSize} />
+                  <div className="density-control" role="group" aria-label="Row density">
+                    <button
+                      aria-pressed={eventDensity === "compact"}
+                      onClick={() => setEventDensity("compact")}
+                    >
+                      Compact
+                    </button>
+                    <button
+                      aria-pressed={eventDensity === "comfortable"}
+                      onClick={() => setEventDensity("comfortable")}
+                    >
+                      Comfortable
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <div className={`event-table event-table-${eventDensity}`}>
-                <div className="event-row event-head">
-                  <span className="row-actions">ACTIONS</span>
-                  {visibleColumns.includes("time") && (
-                    <span className="event-time">TIME UTC</span>
-                  )}
-                  {visibleColumns.includes("type") && (
-                    <span className="event-kind">TYPE</span>
-                  )}
-                  {visibleColumns.includes("host") && (
-                    <span className="event-entity">HOST</span>
-                  )}
-                  {visibleColumns.includes("user") && (
-                    <span className="event-entity">USER</span>
-                  )}
-                  {visibleColumns.includes("process") && (
-                    <span className="event-process">PROCESS</span>
-                  )}
-                  {visibleColumns.includes("path") && (
-                    <span className="event-path">PATH</span>
-                  )}
-                  {visibleColumns.includes("summary") && (
-                    <span className="event-summary">EVENT</span>
-                  )}
-                  {visibleColumns.includes("source") && (
-                    <span className="event-source">SOURCE</span>
-                  )}
-                </div>
-                {events.map((event) => (
-                  <div
-                    className={`event-row ${selectedEvents.includes(event.id) ? "selected" : ""}`}
-                    key={event.id}
-                  >
-                    <span className="row-actions">
-                      <button
-                        className={
-                          selectedEvents.includes(event.id)
-                            ? "select-row active"
-                            : "select-row"
-                        }
-                        title="Add event to finding selection"
-                        onClick={() => toggleEvent(event.id)}
-                      >
-                        {selectedEvents.includes(event.id) ? (
-                          <Check size={12} />
-                        ) : (
-                          "+"
-                        )}
-                      </button>
-                      <button
-                        className="inspect-row"
-                        title="Inspect original parser record"
-                        onClick={() => inspectEvent(event.id)}
-                      >
-                        <Eye size={12} />
-                        View
-                      </button>
-                    </span>
-                    {visibleColumns.includes("time") && (
-                      <span className="event-time">
-                        {event.timestamp_utc ?? "—"}
-                      </span>
-                    )}
-                    {visibleColumns.includes("type") && (
-                      <span className="event-kind">{event.event_type}</span>
-                    )}
-                    {visibleColumns.includes("host") && (
-                      <span className="event-entity">{event.host ?? "—"}</span>
-                    )}
-                    {visibleColumns.includes("user") && (
-                      <span className="event-entity">{event.user ?? "—"}</span>
-                    )}
-                    {visibleColumns.includes("process") && (
-                      <span className="event-process">
-                        {event.process ?? "—"}
-                      </span>
-                    )}
-                    {visibleColumns.includes("path") && (
-                      <span className="event-path" title={event.path ?? ""}>
-                        {event.path ?? "—"}
-                      </span>
-                    )}
-                    {visibleColumns.includes("summary") && (
-                      <span className="event-summary" title={event.summary}>
-                        {event.summary}
-                      </span>
-                    )}
-                    {visibleColumns.includes("source") && (
-                      <span className="event-source">
-                        {event.source_table}
-                        <small>{event.source_row_id}</small>
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <EventTable
+                events={events}
+                selectedEvents={selectedEvents}
+                visibleColumns={visibleColumns}
+                eventDensity={eventDensity}
+                textSize={eventTextSize}
+                toggleEvent={toggleEvent}
+                inspectEvent={inspectEvent}
+              />
 
               <div className="pager">
                 <label className="page-size-control">
@@ -2458,7 +2351,7 @@ function App() {
                   </select>
                 </label>
                 <span>
-                  {(eventPage.page * eventPage.page_size + 1).toLocaleString()}–
+                  {(eventPage.total ? eventPage.page * eventPage.page_size + 1 : 0).toLocaleString()}–
                   {Math.min(
                     (eventPage.page + 1) * eventPage.page_size,
                     eventPage.total,
@@ -2466,10 +2359,10 @@ function App() {
                   of {eventPage.total.toLocaleString()}
                 </span>
                 <button
-                  disabled={eventPage.page === 0}
+                  disabled={loadingEvents || eventPage.page === 0}
                   onClick={() =>
                     applyEventFilter({
-                      ...eventFilter,
+                      ...lastFilter.current,
                       page: eventPage.page - 1,
                     })
                   }
@@ -2479,12 +2372,12 @@ function App() {
                 </button>
                 <button
                   disabled={
-                    (eventPage.page + 1) * eventPage.page_size >=
+                    loadingEvents || (eventPage.page + 1) * eventPage.page_size >=
                     eventPage.total
                   }
                   onClick={() =>
                     applyEventFilter({
-                      ...eventFilter,
+                      ...lastFilter.current,
                       page: eventPage.page + 1,
                     })
                   }
@@ -2499,12 +2392,22 @@ function App() {
               <aside className="source-panel source-panel-modern">
                 <div className="source-panel-head">
                   <div>
-                    <small>ORIGINAL PARSER RECORD</small>
+                    <small>PARSER RECORD</small>
                     <h3>{sourceRecord.table}</h3>
                   </div>
                   <button
+                    className="source-time-toggle"
+                    aria-pressed={originalTimes}
+                    onClick={() => setOriginalTimes(!originalTimes)}
+                  >
+                    Original times
+                  </button>
+                  <button
                     aria-label="Close source record"
-                    onClick={() => setSourceRecord(null)}
+                    onClick={() => {
+                      sourceRequest.current++;
+                      setSourceRecord(null);
+                    }}
                   >
                     <X size={15} />
                   </button>
@@ -2518,18 +2421,18 @@ function App() {
                   <code>{readablePath(sourceRecord.database)}</code>
                 </div>
                 <dl>
-                  {Object.entries(sourceRecord.fields).map(([key, value]) => (
-                    <div key={key}>
-                      <dt>{key}</dt>
-                      <dd>
-                        {value === null
-                          ? "NULL"
-                          : typeof value === "object"
-                            ? JSON.stringify(value)
-                            : String(value)}
-                      </dd>
-                    </div>
-                  ))}
+                  {Object.entries(sourceRecord.fields).map(([key, value]) => {
+                    const text =
+                      value === null ? "NULL"
+                      : typeof value === "object" ? JSON.stringify(value)
+                      : String(value);
+                    return (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd>{originalTimes ? text : <UtcText text={text} />}</dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               </aside>
             )}
@@ -2541,7 +2444,7 @@ function App() {
               <div>
                 <strong>Relationship map</strong>
                 <span>
-                  {relationships.length.toLocaleString()} relationships loaded
+                  {relationships ? `${relationships.length.toLocaleString()} relationships loaded` : "Loading relationships…"}
                   {overview
                     ? ` · ${overview.entities.toLocaleString()} entities in case`
                     : ""}
@@ -2552,11 +2455,20 @@ function App() {
               </span>
             </div>
             <section className="graph-results">
-              <Suspense
-                fallback={<div className="graph-loading">Building graph…</div>}
-              >
-                <GraphView relationships={relationships} />
-              </Suspense>
+              {edgeError ? (
+                <div className="graph-loading" role="alert">{edgeError}</div>
+              ) : !relationships ? (
+                <div className="graph-loading" role="status">Loading relationships…</div>
+              ) : !relationships.length ? (
+                <div className="graph-loading">
+                  No relationships found. Parse evidence linking a user to a host
+                  or a process to a path to unlock Report.
+                </div>
+              ) : (
+                <Suspense fallback={<div className="graph-loading">Building graph…</div>}>
+                  <GraphView relationships={relationships} snapshot={graphState} initial={graphResume.current} />
+                </Suspense>
+              )}
             </section>
           </section>
         )}
@@ -2707,7 +2619,7 @@ function App() {
                       Export event CSV
                     </button>
                     <button
-                      disabled={busy || includedReportItems === 0}
+                      disabled={busy || includedReportItems === 0 || (includeReportLeads && !leadCounts)}
                       onClick={generateReport}
                     >
                       Generate HTML report
@@ -2737,7 +2649,9 @@ function App() {
                         className={includeReportLeads ? "selected" : ""}
                         onClick={() => setIncludeReportLeads((value) => !value)}
                       >
-                        <span><strong>Rule matches</strong><small>{detectionLeads.length} available</small></span>
+                        <span><strong>Rule matches</strong><small>
+                          {leadCounts ? `${leadCounts.total.toLocaleString()} available` : countError ? "Count unavailable" : "Counting matches…"}
+                        </small></span>
                         <b>{includeReportLeads ? "Included" : "Excluded"}</b>
                       </button>
                     </div>
@@ -2770,6 +2684,7 @@ function App() {
                     </div>
                   </div>
 
+                  {countError && <p className="load-status" role="alert">{countError}</p>}
                   <div className="report-selection-summary">
                     <div>
                       <strong>{includedReportItems.toLocaleString()}</strong>
@@ -2780,8 +2695,8 @@ function App() {
                       <span>items excluded</span>
                     </div>
                     <p>
-                      {includedReportFindings.length.toLocaleString()} findings ·{" "}
-                      {includedReportLeads.length.toLocaleString()} rule matches
+                      {includedReportFindings.toLocaleString()} findings ·{" "}
+                      {includedReportLeads.toLocaleString()} rule matches
                     </p>
                   </div>
                 </section>
@@ -2812,7 +2727,7 @@ function App() {
                         <div className="report-file-details">
                           <strong>{item.name}</strong>
                           <small>
-                            {item.kind} · {humanSize(item.bytes)} · {displayUtc(item.modified_utc)}
+                            {item.kind} · {humanSize(item.bytes)} · <UtcTime value={item.modified_utc} />
                           </small>
                           <code title={readablePath(item.path)}>
                             {readablePath(item.path)}
@@ -2895,9 +2810,15 @@ function App() {
             )}
           </section>
         )}
-        <div className="status-line">{readablePath(message)}</div>
+        <div className="status-line">
+          {activeJob?.status === "running" && view !== "jobs"
+            ? `${activeJob.parser} · ${activeJob.message}`
+            : readablePath(message)}
+        </div>
       </section>
+        {showUpdates&&<Updates model={updates} blocked={busy||running} onRestart={()=>void restartUpdate()} onClose={()=>setShowUpdates(false)}/>}
       </main>
+        {restarting&&<div className="resume-cover" role="status"><LoaderCircle size={18} className="scan-spinner"/>Restoring your workspace…</div>}
     </div>
   );
 }
