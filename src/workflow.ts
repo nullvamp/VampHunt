@@ -101,7 +101,7 @@ export function workflowProgress(input: {
         (report) =>
           report.kind === "HTML report" &&
           report.bytes > 0 &&
-          /^investigation-report-\d{8}-\d{6}\.html$/i.test(report.name),
+          /^investigation-report-\d{8}-\d{6}(?:-\d+)?\.html$/i.test(report.name),
       ),
   };
 }

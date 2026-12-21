@@ -1,6 +1,6 @@
 [package]
 name = "vamphunt"
-version = "0.2.6"
+version = "0.2.7"
 description = "Evidence-first forensic investigation workspace"
 authors = ["nullvamp"]
 edition = "2021"

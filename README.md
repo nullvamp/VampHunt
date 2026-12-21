@@ -70,22 +70,36 @@ VampHunt remembers both settings on this device. Hover over a shortened
 value to read it in full.
 
 **Rule matches** shows 25 saved matches per page. Search and severity
-filters cover the full case. Open **Inspect matched source** to load the
-original record. Large records open in parts. Choose **Analyze evidence**
-to start a scan and see which engine is running. You can switch tabs while
-it runs. Report selections apply across all pages.
+filters cover the full case. Open **Inspect matched source** to see the
+evidence fields and source records. Click a database name for its full
+path. Use **Raw JSON** to inspect the engine output. Large records open
+in parts. Choose **Analyze evidence** to start a scan. You can switch tabs
+while it runs.
 
 **Connections** shows an initial grid while a background worker arranges the
 map. You can switch layouts, search for an entity or leave the tab while it
 loads. Zoom in to read individual labels. **Parser jobs** shows the current
 phase as the parser processes and verifies the evidence.
 
+### HTML reports
+
+Choose result types and severity levels under **Report → Build report**.
+The selection covers all pages. Use **Unknown** to include matches without
+a severity rating. Each included match carries the saved source text,
+including any file paths and user names. Review the export before sharing it.
+
+Open a match in the report to review the evidence, linked events and
+original engine output. Search and severity filters only change the view.
+**Print report** prints all included matches. Open the raw source first
+if you want it on paper. To omit a match type or severity from the file,
+change the selection in VampHunt and generate a new report.
+
 ### Timestamps
 
 VampHunt and newly generated HTML reports show timestamps to the second in
 UTC. Hover over a timestamp to see the full recorded precision. **Original
-times** in the parser and matched source views restores the source text,
-including its original offsets. Timeline CSV exports keep the recorded values.
+times** in the parser view and **Raw JSON** in a match show the saved values,
+including their original offsets. Timeline CSV exports keep the recorded values.
 Previously generated report files stay unchanged.
 
 ## Detection rules

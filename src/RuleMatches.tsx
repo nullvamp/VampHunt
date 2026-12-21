@@ -6,6 +6,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MatchedSource } from "./MatchDetails";
 import { UtcText } from "./UtcTime";
 import {
   ArrowRight,
@@ -75,67 +76,6 @@ type LeadPage = {
   page_size: number;
   rows: DetectionLead[];
 };
-type SourcePart = { text: string; more: boolean };
-
-function MatchedSource({ casePath, id }: { casePath: string; id: number }) {
-  const [part, setPart] = useState(0);
-  const [source, setSource] = useState<SourcePart>();
-  const [originalTimes, setOriginalTimes] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let stale = false;
-    setSource(undefined);
-    setError("");
-    invoke<SourcePart>("detection_source", { casePath, leadId: id, part })
-      .then((value) => {
-        if (!stale) setSource(value);
-      })
-      .catch((reason) => {
-        if (!stale) setError(String(reason));
-      });
-    return () => {
-      stale = true;
-    };
-  }, [casePath, id, part]);
-
-  return (
-    <>
-      {(part > 0 || source?.more) && (
-        <div className="lead-pages">
-          <button disabled={!part} onClick={() => setPart(part - 1)}>
-            Previous part
-          </button>
-          Part {part + 1}
-          <button disabled={!source?.more} onClick={() => setPart(part + 1)}>
-            Next part
-          </button>
-        </div>
-      )}
-      {error ? (
-        <p className="load-status" role="alert">
-          {error}
-        </p>
-      ) : source ? (
-        <>
-          <button
-            className="source-time-toggle"
-            aria-pressed={originalTimes}
-            onClick={() => setOriginalTimes(!originalTimes)}
-          >
-            Original times
-          </button>
-          <pre key={part}>{originalTimes ? source.text : <UtcText text={source.text} />}</pre>
-        </>
-      ) : (
-        <span className="load-status" role="status">
-          Loading source…
-        </span>
-      )}
-    </>
-  );
-}
-
 const LeadRow = memo(function LeadRow({
   casePath,
   lead,
@@ -580,7 +520,7 @@ export function RuleMatches({
           </div>
         </div>
         <div className="severity-tabs">
-          {["All", "Critical", "High", "Medium", "Low"].map((level) => (
+          {["All", "Critical", "High", "Medium", "Low", ...(counts?.levels.Unknown || severity === "Unknown" ? ["Unknown"] : [])].map((level) => (
             <button
               key={level}
               className={severity === level ? "active" : ""}
@@ -644,7 +584,7 @@ export function RuleMatches({
             ? null
             : result?.rows.length
               ? result.rows.map((lead) => (
-                  <LeadRow key={lead.id} casePath={casePath} lead={lead} />
+                  <LeadRow key={casePath + ":" + lead.id} casePath={casePath} lead={lead} />
                 ))
               : !loading && (
                   <p className="empty-state">

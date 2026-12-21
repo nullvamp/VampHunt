@@ -15,270 +15,7 @@ use std::{os::windows::process::CommandExt, process::Command};
 
 const REPORT_LOGO_BASE64: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iMTYwIiB2aWV3Qm94PSIwIDAgNDAgNDAiPgogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhCODRGNyIgc3Ryb2tlLXdpZHRoPSI1LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+CiAgICA8cGF0aCBkPSJNMjQgNiBMMTAuNSAxOS41IEwxMi40IDIxLjQiLz4KICAgIDxwYXRoIGQ9Ik0xNy4yIDMxLjIgTDI4LjIgMjAuMiIvPgogIDwvZz4KICA8cmVjdCB4PSIxOC4yIiB5PSIxNy45IiB3aWR0aD0iMy44IiBoZWlnaHQ9IjMuOCIgcng9IjAuNSIgZmlsbD0iIzhCODRGNyIvPgo8L3N2Zz4K";
 
-const REPORT_CSS: &str = r#"
-:root {
-  color-scheme: dark;
-  --bg: #090b10;
-  --panel: #10141b;
-  --panel-raised: #131821;
-  --panel-soft: #171d27;
-  --border: #262d39;
-  --border-strong: #343d4c;
-  --text: #e7eaf0;
-  --text-soft: #b3bbc7;
-  --muted: #778292;
-  --accent: #8b84f7;
-  --accent-soft: #1b1a31;
-  --critical: #ff9aac;
-  --high: #f2b078;
-  --medium: #e4c56e;
-  --low: #8cb7ff;
-  --mono: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  color: var(--text);
-  background: var(--bg);
-  font: 14px/1.55 "Segoe UI", Arial, sans-serif;
-}
-a { color: #aaa6f1; text-decoration: none; }
-a:hover { color: #d8d5ff; }
-code, time { font-family: var(--mono); }
-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-time[title] { cursor: help; }
-
-.report-shell {
-  width: min(1480px, calc(100% - 40px));
-  margin: 32px auto 52px;
-}
-
-.report-cover,
-.report-section {
-  margin-bottom: 16px;
-  overflow: hidden;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.report-cover { padding: 24px 26px 26px; }
-.brand-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--border);
-}
-.brand-row img { width: 42px; height: 42px; }
-.brand-copy strong, .brand-copy span { display: block; }
-.brand-copy strong { font-size: 15px; }
-.brand-copy span { color: var(--muted); font-size: 11px; }
-.report-label {
-  margin-left: auto;
-  padding: 5px 8px;
-  color: #b9b6df;
-  background: var(--accent-soft);
-  border: 1px solid #35314f;
-  border-radius: 3px;
-  font: 700 10px var(--mono);
-  letter-spacing: .12em;
-}
-.title-block { padding: 28px 0 24px; }
-.eyebrow,
-.section-kicker {
-  margin: 0 0 7px;
-  color: #9089ee;
-  font: 700 10px var(--mono);
-  letter-spacing: .14em;
-}
-h1, h2, h3, p { margin-top: 0; }
-h1 { margin-bottom: 7px; font-size: clamp(28px, 4vw, 42px); line-height: 1.08; }
-.title-block > p:last-child { margin: 0; color: var(--text-soft); }
-
-.case-meta {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-}
-.case-meta div { min-width: 0; padding: 13px 15px; }
-.case-meta div + div { border-left: 1px solid var(--border); }
-.case-meta dt,
-.detail-grid dt {
-  margin-bottom: 5px;
-  color: var(--muted);
-  font: 700 9px var(--mono);
-  letter-spacing: .12em;
-}
-.case-meta dd,
-.detail-grid dd { margin: 0; overflow-wrap: anywhere; }
-.case-meta dd { font: 12px var(--mono); }
-
-.report-nav {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 16px;
-  padding: 7px;
-  background: #0d1016;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-}
-.report-nav a { padding: 7px 11px; border-radius: 3px; font-size: 12px; }
-.report-nav a:hover { background: var(--panel-soft); }
-
-.section-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 20px 22px;
-  border-bottom: 1px solid var(--border);
-}
-.section-heading h2 { margin-bottom: 4px; font-size: 20px; }
-.section-heading p { margin: 0; color: var(--muted); font-size: 12px; }
-.section-count {
-  flex: none;
-  min-width: 34px;
-  padding: 5px 8px;
-  color: #c7c4ff;
-  background: var(--accent-soft);
-  border: 1px solid #35314f;
-  border-radius: 3px;
-  text-align: center;
-  font: 700 11px var(--mono);
-}
-
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.metric {
-  min-width: 0;
-  padding: 20px 22px;
-  background: var(--panel);
-}
-.metric + .metric { border-left: 1px solid var(--border); }
-.metric span { display: block; color: var(--muted); font: 700 9px var(--mono); letter-spacing: .12em; }
-.metric strong { display: block; margin-top: 8px; color: #a8a3ff; font: 700 24px var(--mono); }
-
-.summary-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 13px 22px;
-  color: var(--muted);
-  background: #0d1117;
-  border-top: 1px solid var(--border);
-  font-size: 11px;
-}
-.severity-strip { display: flex; flex-wrap: wrap; gap: 7px; }
-.severity-count { padding: 3px 7px; border: 1px solid var(--border-strong); border-radius: 3px; font: 10px var(--mono); }
-.severity-count.critical { color: var(--critical); }
-.severity-count.high { color: var(--high); }
-.severity-count.medium { color: var(--medium); }
-.severity-count.low { color: var(--low); }
-
-.finding-list { padding: 14px; }
-.finding-card { background: var(--panel-raised); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 5px; }
-.finding-card + .finding-card { margin-top: 12px; }
-.finding-card.severity-critical { border-left-color: var(--critical); }
-.finding-card.severity-high { border-left-color: var(--high); }
-.finding-card.severity-medium { border-left-color: var(--medium); }
-.finding-card.severity-low { border-left-color: var(--low); }
-.finding-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 17px 18px 14px;
-  border-bottom: 1px solid var(--border);
-}
-.finding-header h3 { margin: 8px 0 0; font-size: 17px; }
-.finding-identity { display: flex; align-items: center; gap: 8px; }
-.record-id { color: var(--muted); font: 10px var(--mono); }
-.severity-pill,
-.status-pill {
-  display: inline-flex;
-  padding: 3px 7px;
-  border: 1px solid;
-  border-radius: 3px;
-  font: 700 9px var(--mono);
-  text-transform: uppercase;
-  letter-spacing: .07em;
-}
-.severity-pill.critical { color: var(--critical); background: #27151b; border-color: #65313c; }
-.severity-pill.high { color: var(--high); background: #241912; border-color: #60402c; }
-.severity-pill.medium { color: var(--medium); background: #211d10; border-color: #5f5529; }
-.severity-pill.low { color: var(--low); background: #101b2c; border-color: #2f4d78; }
-.status-pill { flex: none; color: #c9ced7; background: #171c24; border-color: var(--border-strong); }
-.finding-notes { padding: 15px 18px; }
-.finding-notes strong { display: block; margin-bottom: 6px; color: var(--muted); font: 700 9px var(--mono); letter-spacing: .1em; }
-.finding-notes p { margin: 0; color: var(--text-soft); white-space: pre-wrap; }
-.evidence-title { padding: 0 18px 9px; color: var(--muted); font: 700 9px var(--mono); letter-spacing: .1em; }
-
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: 11px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
-th { color: #8f99a8; background: #0d1117; font: 700 9px var(--mono); letter-spacing: .08em; white-space: nowrap; }
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: #151a22; }
-td { color: var(--text-soft); font-size: 12px; }
-td strong { display: block; color: var(--text); }
-td code { display: block; color: #9ca6b2; font-size: 10px; overflow-wrap: anywhere; }
-.subtext { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
-.context-list { display: grid; gap: 4px; min-width: 190px; }
-.context-item { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 6px; }
-.context-item b { color: var(--muted); font: 700 9px var(--mono); text-transform: uppercase; }
-.context-item span { overflow-wrap: anywhere; }
-.source-ref { min-width: 190px; }
-.source-ref span { display: block; margin-top: 4px; color: var(--muted); font: 10px var(--mono); }
-.lead-table { min-width: 1040px; }
-.lead-table td:nth-child(1) { width: 80px; }
-.lead-table td:nth-child(2) { width: 240px; }
-.lead-table td:nth-child(3) { width: 170px; }
-.lead-table td:nth-child(6) { width: 155px; }
-.review-notice {
-  margin: 14px 14px 0;
-  padding: 11px 13px;
-  color: #d2b37d;
-  background: #251f10;
-  border: 1px solid #56491f;
-  border-radius: 4px;
-  font-size: 11px;
-}
-.empty-state { margin: 14px; padding: 24px; color: var(--muted); text-align: center; background: #0d1117; border: 1px dashed var(--border-strong); border-radius: 4px; }
-
-.detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
-.detail-grid div { padding: 15px 18px; border-bottom: 1px solid var(--border); }
-.detail-grid div:nth-child(odd) { border-right: 1px solid var(--border); }
-.report-note { margin: 16px; padding: 14px 16px; background: #0d1117; border: 1px solid var(--border); border-radius: 4px; }
-.report-note strong { display: block; margin-bottom: 5px; }
-.report-note p { margin: 0; color: var(--muted); font-size: 12px; }
-.report-footer { display: flex; justify-content: space-between; gap: 20px; padding: 7px 2px 0; color: var(--muted); font: 10px var(--mono); }
-
-@media (max-width: 820px) {
-  .report-shell { width: min(100% - 20px, 1480px); margin-top: 10px; }
-  .case-meta, .metric-grid, .detail-grid { grid-template-columns: 1fr; }
-  .case-meta div + div, .metric + .metric { border-left: 0; border-top: 1px solid var(--border); }
-  .detail-grid div:nth-child(odd) { border-right: 0; }
-  .finding-header, .summary-foot, .report-footer { align-items: flex-start; flex-direction: column; }
-}
-
-@media print {
-  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { background: var(--bg); }
-  .report-shell { width: 100%; margin: 0; }
-  .report-nav { display: none; }
-  .report-cover, .finding-card, tr { break-inside: avoid; }
-  thead { display: table-header-group; }
-  a { color: inherit; }
-}
-"#;
+const REPORT_CSS: &str = include_str!("report.css");
 
 #[derive(Deserialize)]
 struct CaseRecord {
@@ -360,34 +97,239 @@ fn severity_class(value: &str) -> &'static str {
         "critical" => "critical",
         "high" => "high",
         "medium" => "medium",
-        _ => "low",
+        "low" => "low",
+        _ => "unknown",
     }
 }
 
-fn count_severity(counts: &mut [usize; 4], value: &str) {
+fn count_severity(counts: &mut [usize; 5], value: &str) {
     let index = match severity_class(value) {
         "critical" => 0,
         "high" => 1,
         "medium" => 2,
-        _ => 3,
+        "low" => 3,
+        _ => 4,
     };
     counts[index] += 1;
 }
 
-fn severity_summary(counts: &[usize; 4]) -> String {
-    ["Critical", "High", "Medium", "Low"]
-        .iter()
-        .zip(counts)
-        .map(|(label, count)| {
-            format!(
-                "<span class=\"severity-count {}\">{} {}</span>",
-                label.to_ascii_lowercase(),
-                count,
-                label
+fn format_count(value: i64) -> String {
+    let digits = value.to_string();
+    let mut result = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            result.push(',');
+        }
+        result.push(c);
+    }
+    result
+}
+
+fn match_fields(parsed: Option<&crate::match_details::Details>, target: &str) -> String {
+    let mut html = String::new();
+    // A registry target can repeat the entire record. Keep the exact combined
+    // string accessible without preceding the individual fields with it.
+    let registry = parsed.is_some_and(|v| v.sections.iter().any(|s| s.title == "Registry entry"));
+    if !registry {
+        html.push_str(&format!(
+            r#"<div class="target"><span>Target</span><code>{}</code></div>"#,
+            timed_text(target)
+        ));
+    }
+    if let Some(view) = parsed {
+        if !view.reason.is_empty() {
+            html.push_str(&format!(
+                r#"<p class="reason"><strong>Why it matched</strong> {}</p>"#,
+                timed_text(&view.reason)
+            ));
+        }
+        for section in &view.sections {
+            html.push_str(&format!(
+                "<h4>{}</h4><dl class=\"fields\">",
+                esc(&section.title)
+            ));
+            for (label, value) in &section.fields {
+                let content = match value.rsplit_once('\\') {
+                    Some((dir, file))
+                        if label == "Value data" && file.to_lowercase().ends_with(".exe") =>
+                    {
+                        format!("{}\\<mark>{}</mark>", esc(dir), esc(file))
+                    }
+                    _ => timed_text(value),
+                };
+                html.push_str(&format!(
+                    "<div><dt>{}</dt><dd><code>{}</code></dd></div>",
+                    esc(label),
+                    content
+                ));
+            }
+            html.push_str("</dl>");
+        }
+        if !view.records.is_empty() {
+            html.push_str(if view.records.len() == 1 {
+                "<h4>Source record</h4>"
+            } else {
+                "<h4>Source records</h4>"
+            });
+            for record in &view.records {
+                html.push_str(r#"<dl class="record">"#);
+                for (label, value) in [
+                    ("Database", &record.database),
+                    ("Table", &record.table),
+                    ("Row ID", &record.row),
+                ] {
+                    if !value.is_empty() {
+                        html.push_str(&format!(
+                            "<div><dt>{label}</dt><dd><code>{}</code></dd></div>",
+                            esc(value)
+                        ));
+                    }
+                }
+                html.push_str("</dl>");
+            }
+        }
+        if view.more {
+            html.push_str("<p>Additional fields are available in the raw source.</p>");
+        }
+    }
+    if registry {
+        html.push_str(&format!(
+            r#"<details class="raw"><summary>Full target</summary><pre>{}</pre></details>"#,
+            timed_text(target)
+        ));
+    }
+    html
+}
+
+fn raw_source(raw: &str, parsed: bool) -> String {
+    let mut html = String::new();
+    if !raw.is_empty() {
+        let label = if parsed { "Raw JSON" } else { "Saved source" };
+        let open = if !parsed { " open" } else { "" };
+        html.push_str(&format!(
+            r#"<details class="raw output"{open}><summary>{label}</summary><pre>{}</pre></details>"#,
+            esc(raw)
+        ));
+    } else {
+        html.push_str(r#"<p class="muted">No source text was saved for this match.</p>"#);
+    }
+    html
+}
+
+fn has_table(db: &Connection, name: &str) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+// Keep raw values out of the sorting pass and write one match at a time.
+// This also keeps excluded records out of both the search index and the HTML.
+fn write_matches(out: &mut impl Write, db: &Connection, ids: &[i64]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let has_raw: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('detection_leads') WHERE name='raw')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let source = if has_raw { "coalesce(raw,'')" } else { "''" };
+    let sql = format!(
+        "SELECT engine, rule_id, title, severity, target, source, created_utc, {source}
+                       FROM detection_leads WHERE id=?1"
+    );
+    let mut statement = db.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut links = if has_table(db, "detection_lead_events")? {
+        Some(
+            db.prepare(
+                "SELECT e.timestamp_utc, e.summary,e.source_database,e.source_table,cast(e.source_row_id as text)
+            FROM detection_lead_events l JOIN events e ON e.id=l.event_id
+            WHERE l.lead_id=?1 ORDER BY e.timestamp_utc,e.id",
             )
-        })
-        .collect::<Vec<_>>()
-        .join("")
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    for (index, id) in ids.iter().enumerate() {
+        let [engine, stored_id, title, severity, target, source, created, raw]: [String; 8] =
+            statement
+                .query_row([id], |r| {
+                    Ok([
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ])
+                })
+                .map_err(|e| e.to_string())?;
+        let rule = crate::detections::folders::display_id(&stored_id);
+        let parsed = crate::match_details::parse(&engine, &stored_id, &raw);
+        let class = severity_class(&severity);
+        let number = index + 1;
+        let open = if index == 0 { " open" } else { "" };
+        write!(
+            out,
+            include_str!("report_match.html"),
+            id = id,
+            class = class,
+            open = open,
+            number = number,
+            severity = esc(&severity),
+            title = esc(&title),
+            engine = esc(&engine),
+            rule = esc(rule),
+            source = esc(&source),
+            created = report_time(&created),
+            fields = match_fields(parsed.as_ref(), &target)
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(links) = &mut links {
+            let mut rows = links.query([id]).map_err(|e| e.to_string())?;
+            let mut first = true;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                if first {
+                    write!(out, "<h4>Linked events</h4><ol class=\"links\">")
+                        .map_err(|e| e.to_string())?;
+                    first = false;
+                }
+                let column = |i: usize| {
+                    row.get::<_, Option<String>>(i)
+                        .map(|v| v.unwrap_or_default())
+                        .map_err(|e| e.to_string())
+                };
+                write!(
+                    out,
+                    r#"<li><span>{}</span><strong>{}</strong><code>{} · {} · row {}</code></li>"#,
+                    report_time(&column(0)?),
+                    timed_text(&column(1)?),
+                    esc(&crate::paths::readable(&column(2)?)),
+                    esc(&column(3)?),
+                    esc(&column(4)?)
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if !first {
+                write!(out, "</ol>").map_err(|e| e.to_string())?;
+            }
+        }
+        writeln!(
+            out,
+            "{}</div></details>",
+            raw_source(&raw, parsed.is_some())
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn event_context(host: &str, user: &str, process: &str, path: &str) -> String {
@@ -627,27 +569,30 @@ pub fn generate_html_report(
     excluded_lead_ids: Vec<i64>,
     selected_lead_levels: Option<Vec<String>>,
 ) -> Result<String, String> {
-    let root = Path::new(&case_path)
-        .canonicalize()
-        .map_err(|_| "Open a valid case first.".to_string())?;
-    let case: CaseRecord =
-        serde_json::from_slice(&fs::read(root.join("case.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let database_dir = root
-        .join("DATABASE")
-        .canonicalize()
-        .map_err(|_| "The case database directory is unavailable.".to_string())?;
-    if !database_dir.starts_with(&root) {
-        return Err("The case database directory points outside this case.".into());
-    }
-    let database = crate::paths::case_database(&root)?
-        .canonicalize()
-        .map_err(|_| "No normalized evidence exists in this case yet.".to_string())?;
-    if !database.starts_with(&database_dir) {
-        return Err("The case database points outside this case.".into());
-    }
-    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| e.to_string())?;
+    let (db, reports) = case_database_and_reports(&case_path)?;
+    let case: CaseRecord = serde_json::from_slice(
+        &fs::read(Path::new(&case_path).join("case.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    write_report(
+        db,
+        &reports,
+        case,
+        excluded_finding_ids,
+        excluded_lead_ids,
+        selected_lead_levels,
+    )
+}
+
+fn write_report(
+    mut db: Connection,
+    reports: &Path,
+    case: CaseRecord,
+    excluded_finding_ids: Vec<i64>,
+    excluded_lead_ids: Vec<i64>,
+    selected_lead_levels: Option<Vec<String>>,
+) -> Result<String, String> {
+    let db = db.transaction().map_err(|e| e.to_string())?;
     let events: i64 = db
         .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -658,17 +603,9 @@ pub fn generate_html_report(
     let excluded_lead_ids = excluded_lead_ids.into_iter().collect::<HashSet<_>>();
     let mut finding_body = String::new();
     let mut finding_count = 0_usize;
-    let mut finding_severities = [0_usize; 4];
+    let mut finding_severities = [0_usize; 5];
     let mut excluded_finding_count = 0_usize;
-    let has_findings: bool = db
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='findings'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0)
-        > 0;
-    if has_findings {
+    if has_table(&db, "findings")? {
         let mut findings=db.prepare("SELECT id,title,severity,status,notes FROM findings ORDER BY CASE severity WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 ELSE 1 END DESC").map_err(|e|e.to_string())?;
         let rows = findings
             .query_map([], |r| {
@@ -731,224 +668,139 @@ pub fn generate_html_report(
             };
             let severity_style = severity_class(&severity);
             finding_body.push_str(&format!(
-                "<article class=\"finding-card severity-{severity_style}\" id=\"finding-{id}\"><div class=\"finding-header\"><div><div class=\"finding-identity\"><span class=\"severity-pill {severity_style}\">{}</span><span class=\"record-id\">FINDING {id}</span></div><h3>{}</h3></div><span class=\"status-pill\">{}</span></div><div class=\"finding-notes\"><strong>ANALYST NOTES</strong><p>{notes}</p></div><div class=\"evidence-title\">SUPPORTING RECORDS · {evidence_count}</div><div class=\"table-wrap\"><table><thead><tr><th>TIME (UTC)</th><th>EVENT</th><th>CONTEXT</th><th>SOURCE RECORD</th></tr></thead><tbody>{evidence_body}</tbody></table></div></article>",
+                "<article class=\"finding-card severity-{severity_style}\" id=\"finding-{id}\"><div class=\"finding-header\"><div><div class=\"finding-identity\"><span class=\"severity-pill {severity_style}\">{}</span><span class=\"record-id\">Finding {id}</span></div><h3>{}</h3></div><span class=\"status-pill\">{}</span></div><div class=\"finding-notes\"><strong>Analyst notes</strong><p>{notes}</p></div><div class=\"evidence-title\">Supporting records · {evidence_count}</div><div class=\"table-wrap\"><table><thead><tr><th>Time (UTC)</th><th>Event</th><th>Context</th><th>Source record</th></tr></thead><tbody>{evidence_body}</tbody></table></div></article>",
                 esc(&severity),
                 esc(&title),
                 esc(&status),
             ));
         }
     }
-    let mut lead_body = String::new();
-    let mut lead_count = 0_usize;
-    let mut lead_severities = [0_usize; 4];
+    let mut ids = Vec::new();
     let mut excluded_lead_count = 0_usize;
-    let has_leads: bool = db
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='detection_leads'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0)
-        > 0;
-    if has_leads {
-        let has_lead_links: bool = db
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='detection_lead_events'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            > 0;
-        let link_expression = if has_lead_links {
-            "(SELECT group_concat(source_table||' / '||source_row_id,' | ') FROM events JOIN detection_lead_events link ON link.event_id=events.id WHERE link.lead_id=detection_leads.id)"
-        } else {
-            "NULL"
-        };
-        let lead_sql = format!("SELECT id,engine,rule_id,title,severity,target,source,created_utc,{link_expression} FROM detection_leads ORDER BY CASE severity WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 1 ELSE 0 END DESC,created_utc DESC,id DESC");
-        let mut leads = db.prepare(&lead_sql).map_err(|e| e.to_string())?;
+    let mut lead_severities = [0_usize; 5];
+    if has_table(&db, "detection_leads")? {
+        let mut leads=db.prepare("SELECT id,severity FROM detection_leads ORDER BY CASE severity WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 1 ELSE 0 END DESC,created_utc DESC,id DESC").map_err(|e|e.to_string())?;
         let rows = leads
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                ))
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let (id, engine, rule_id, title, severity, target, source, created, linked_sources) =
-                row.map_err(|e| e.to_string())?;
+            let (id, severity) = row.map_err(|e| e.to_string())?;
             if excluded_lead_ids.contains(&id)
                 || selected_lead_levels
                     .as_ref()
                     .is_some_and(|levels| !levels.contains(&severity))
             {
                 excluded_lead_count += 1;
-                continue;
+            } else {
+                ids.push(id);
+                count_severity(&mut lead_severities, &severity);
             }
-            lead_count += 1;
-            count_severity(&mut lead_severities, &severity);
-            let severity_style = severity_class(&severity);
-            lead_body.push_str(&format!(
-                "<tr><td><span class=\"severity-pill {severity_style}\">{}</span></td><td><strong>{}</strong><code>{}</code></td><td><strong>{}</strong><span class=\"subtext\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td></tr>",
-                esc(&severity),
-                esc(&title),
-                esc(crate::detections::folders::display_id(&rule_id)),
-                esc(&engine),
-                esc(&source),
-                timed_text(&target),
-                esc(linked_sources.as_deref().unwrap_or("Raw engine match; inspect the matched source in VampHunt")),
-                report_time(&created)
-            ));
         }
     }
+    let lead_count = ids.len();
     if finding_count == 0 && lead_count == 0 {
         return Err("Everything is excluded. Include at least one finding or rule match.".into());
     }
+
     let generated = Utc::now();
     let generated_utc = report_time(&generated.to_rfc3339());
-    let finding_content = if finding_body.is_empty() {
-        "<div class=\"empty-state\">No analyst findings are included in this report.</div>"
-            .to_string()
-    } else {
-        format!("<div class=\"finding-list\">{finding_body}</div>")
-    };
-    let lead_content = if lead_body.is_empty() {
-        "<div class=\"empty-state\">No rule matches are included in this report.</div>".to_string()
-    } else {
-        format!(
-            "<div class=\"review-notice\">Rule matches are leads for analyst review. They are not confirmed findings.</div><div class=\"table-wrap\"><table class=\"lead-table\"><thead><tr><th>LEVEL</th><th>DETECTION</th><th>ENGINE AND SOURCE</th><th>MATCHED EVIDENCE</th><th>LINKED PARSED SOURCE</th><th>SAVED (UTC)</th></tr></thead><tbody>{lead_body}</tbody></table></div>"
+    let mut counts = String::new();
+    let mut options = String::new();
+    for (index, level) in ["Critical", "High", "Medium", "Low", "Unknown"]
+        .iter()
+        .enumerate()
+    {
+        let n = lead_severities[index];
+        let class = severity_class(level);
+        let included = finding_severities[index] + n;
+        if included != 0 {
+            counts.push_str(&format!(
+                r#"<li class="{class}">{level}<b>{included}</b></li>"#
+            ));
+        }
+        if n != 0 {
+            options.push_str(&format!(
+                r#"<option value="{class}">{level} ({n})</option>"#
+            ));
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(reports).map_err(|e| e.to_string())?;
+    {
+        let mut out = BufWriter::new(file.as_file_mut());
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use sha2::{Digest, Sha256};
+        let script = include_str!("report.js").replace("\r\n", "\n");
+        let script_hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+        let case_id = esc(&case.id);
+        write!(
+            out,
+            include_str!("report_header.html"),
+            title = esc(&case.name),
+            case_id = case_id,
+            examiner = esc(&case.examiner),
+            generated = generated_utc,
+            created = report_time(case.created_utc.as_deref().unwrap_or("Not recorded")),
+            logo = REPORT_LOGO_BASE64,
+            css = REPORT_CSS,
+            script_hash = script_hash,
+            finding_count = finding_count,
+            lead_count = lead_count,
+            counts = counts,
+            events = format_count(events),
+            entities = format_count(entities),
+            excluded_findings = excluded_finding_count,
+            excluded_leads = excluded_lead_count,
         )
-    };
-    let mut included_severities = [0_usize; 4];
-    for index in 0..included_severities.len() {
-        included_severities[index] = finding_severities[index] + lead_severities[index];
+        .map_err(|e| e.to_string())?;
+        if finding_count == 0 {
+            write!(
+                out,
+                r#"<p class="empty-state">No analyst findings included.</p>"#
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            out.write_all(finding_body.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        write!(out,r#"</section><section id="rule-matches"><h2>Rule matches <span>{lead_count}</span></h2>"#).map_err(|e|e.to_string())?;
+        if lead_count == 0 {
+            write!(
+                out,
+                r#"<p class="empty-state">No rule matches included.</p>"#
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            write!(out, include_str!("report_toolbar.html"), options = options)
+                .map_err(|e| e.to_string())?;
+            write_matches(&mut out, &db, &ids)?;
+        }
+        write!(
+            out,
+            include_str!("report_footer.html"),
+            case_id = case_id,
+            generated = generated_utc,
+            script = script
+        )
+        .map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
     }
-    let severity_counts = severity_summary(&included_severities);
-    let excluded_count = excluded_finding_count + excluded_lead_count;
-    let case_created = case.created_utc.as_deref().unwrap_or("Not recorded");
-    let html = format!(
-        r##"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="generator" content="VampHunt">
-  <title>{title} - VampHunt report</title>
-  <style>{css}</style>
-</head>
-<body>
-  <main class="report-shell">
-    <header class="report-cover">
-      <div class="brand-row">
-        <img src="data:image/svg+xml;base64,{logo}" alt="VampHunt logo">
-        <div class="brand-copy"><strong>VampHunt</strong><span>Investigation report</span></div>
-        <span class="report-label">CASE REPORT</span>
-      </div>
-      <div class="title-block">
-        <p class="eyebrow">INVESTIGATION</p>
-        <h1>{case_name}</h1>
-        <p>Findings, rule matches, and source references saved from this case.</p>
-      </div>
-      <dl class="case-meta">
-        <div><dt>CASE ID</dt><dd>{case_id}</dd></div>
-        <div><dt>EXAMINER</dt><dd>{examiner}</dd></div>
-        <div><dt>GENERATED</dt><dd>{generated}</dd></div>
-      </dl>
-    </header>
-
-    <nav class="report-nav" aria-label="Report sections">
-      <a href="#case-summary">Case summary</a>
-      <a href="#analyst-findings">Analyst findings</a>
-      <a href="#rule-matches">Rule matches</a>
-      <a href="#report-details">Report details</a>
-    </nav>
-
-    <section class="report-section" id="case-summary">
-      <div class="section-heading">
-        <div><p class="section-kicker">CASE SUMMARY</p><h2>Included material</h2><p>Counts reflect this report after the selected exclusions were applied.</p></div>
-      </div>
-      <div class="metric-grid">
-        <div class="metric"><span>NORMALIZED EVENTS</span><strong>{events}</strong></div>
-        <div class="metric"><span>ENTITIES</span><strong>{entities}</strong></div>
-        <div class="metric"><span>ANALYST FINDINGS</span><strong>{finding_count}</strong></div>
-        <div class="metric"><span>RULE MATCHES</span><strong>{lead_count}</strong></div>
-      </div>
-      <div class="summary-foot"><div class="severity-strip">{severity_counts}</div><span>{excluded_count} selections excluded from this export</span></div>
-    </section>
-
-    <section class="report-section" id="analyst-findings">
-      <div class="section-heading">
-        <div><p class="section-kicker">REVIEWED RESULTS</p><h2>Analyst findings</h2><p>Each finding includes the analyst notes and exact supporting parser records.</p></div>
-        <span class="section-count">{finding_count}</span>
-      </div>
-      {finding_content}
-    </section>
-
-    <section class="report-section" id="rule-matches">
-      <div class="section-heading">
-        <div><p class="section-kicker">DETECTION RESULTS</p><h2>Rule matches</h2><p>Retained matches from file, log, artifact, and cross-artifact analysis.</p></div>
-        <span class="section-count">{lead_count}</span>
-      </div>
-      {lead_content}
-    </section>
-
-    <section class="report-section" id="report-details">
-      <div class="section-heading">
-        <div><p class="section-kicker">REPORT DETAILS</p><h2>Scope and source references</h2><p>Information recorded when this standalone report was created.</p></div>
-      </div>
-      <dl class="detail-grid">
-        <div><dt>CASE CREATED</dt><dd>{case_created}</dd></div>
-        <div><dt>REPORT GENERATED</dt><dd>{generated}</dd></div>
-        <div><dt>FINDINGS INCLUDED / EXCLUDED</dt><dd>{finding_count} / {excluded_findings}</dd></div>
-        <div><dt>RULE MATCHES INCLUDED / EXCLUDED</dt><dd>{lead_count} / {excluded_leads}</dd></div>
-      </dl>
-      <div class="report-note"><strong>How to verify a record</strong><p>Supporting evidence is identified by its parser database, source table, and source row. Open the case in VampHunt to inspect the complete original parser row.</p></div>
-    </section>
-
-    <footer class="report-footer"><span>VampHunt · {case_id}</span><span>Generated {generated}</span></footer>
-  </main>
-</body>
-</html>"##,
-        title = esc(&case.name),
-        css = REPORT_CSS,
-        logo = REPORT_LOGO_BASE64,
-        case_name = esc(&case.name),
-        case_id = esc(&case.id),
-        examiner = esc(&case.examiner),
-        generated = generated_utc,
-        events = events,
-        entities = entities,
-        finding_count = finding_count,
-        lead_count = lead_count,
-        severity_counts = severity_counts,
-        excluded_count = excluded_count,
-        finding_content = finding_content,
-        lead_content = lead_content,
-        case_created = report_time(case_created),
-        excluded_findings = excluded_finding_count,
-        excluded_leads = excluded_lead_count,
-    );
-    let name = format!(
-        "investigation-report-{}.html",
-        generated.format("%Y%m%d-%H%M%S")
-    );
-    let reports = root
-        .join("REPORTS")
-        .canonicalize()
-        .map_err(|_| "The case reports directory is unavailable.".to_string())?;
-    if !reports.starts_with(&root) {
-        return Err("The case reports directory points outside this case.".into());
+    // Preserve earlier reports even if two exports finish in the same second.
+    let stamp = generated.format("%Y%m%d-%H%M%S");
+    let mut suffix = String::new();
+    for n in 1..=1000 {
+        let output = reports.join(format!("investigation-report-{stamp}{suffix}.html"));
+        match file.persist_noclobber(&output) {
+            Ok(_) => return Ok(crate::paths::display(&output)),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                file = error.file;
+                suffix = format!("-{n}");
+            }
+            Err(error) => return Err(error.error.to_string()),
+        }
     }
-    let output = reports.join(name);
-    fs::write(&output, html).map_err(|e| e.to_string())?;
-    Ok(crate::paths::display(&output))
+    Err("Could not reserve a unique report filename.".into())
 }
 
 #[cfg(test)]
@@ -1002,6 +854,47 @@ mod tests {
         assert_eq!(csv_field("=cmd|' /C calc'!A0"), "\"'=cmd|' /C calc'!A0\"");
     }
     #[test]
+    #[ignore = "requires VAMPHUNT_TEST_CASE and an empty VAMPHUNT_REPORT_PREVIEW directory"]
+    fn preview_saved_matches() {
+        let path = std::env::var("VAMPHUNT_TEST_CASE").unwrap();
+        let directory = std::path::PathBuf::from(std::env::var("VAMPHUNT_REPORT_PREVIEW").unwrap());
+        assert!(fs::read_dir(&directory).unwrap().next().is_none());
+        let (db, _) = case_database_and_reports(&path).unwrap();
+        let case =
+            serde_json::from_slice(&fs::read(Path::new(&path).join("case.json")).unwrap()).unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM detection_leads", [], |r| r.get(0))
+            .unwrap();
+        let output = write_report(db, &directory, case, vec![], vec![], None).unwrap();
+        let html = fs::read_to_string(&output).unwrap();
+        assert_eq!(
+            html.matches("<details class=\"match\"").count(),
+            count as usize
+        );
+        println!("Rendered {count} matches into {output}");
+    }
+
+    #[test]
+    fn exported_sources_are_inert_and_unrated_matches_stay_unrated() {
+        let raw = r#"{"evidence":{"value_data":"</pre><script>bad()</script>","hive":"H","key":"A&B"},"source_records":[{"database":"<db>","table":"<table>","rowid":"<row>"}]}"#;
+        let parsed = crate::match_details::parse("VampHunt", "test", raw).unwrap();
+        let html = match_fields(Some(&parsed), "<target>") + &raw_source(raw, true);
+        for escaped in [
+            "&lt;script&gt;",
+            "A&amp;B",
+            "&lt;db&gt;",
+            "&lt;table&gt;",
+            "&lt;row&gt;",
+            "&lt;target&gt;",
+        ] {
+            assert!(html.contains(escaped));
+        }
+        assert!(!html.contains("<script>"));
+        assert_eq!(severity_class("Unknown"), "unknown");
+        assert!(raw_source("<broken>", false).contains("&lt;broken&gt;"));
+    }
+
+    #[test]
     fn builds_an_evidence_backed_report() {
         let root = std::env::temp_dir().join(format!("vamphunt-report-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1016,6 +909,11 @@ mod tests {
         db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY,timestamp_utc TEXT,artifact_type TEXT,event_type TEXT,host TEXT,user TEXT,path TEXT,process TEXT,summary TEXT,parser TEXT,source_database TEXT,source_table TEXT,source_row_id TEXT);CREATE TABLE entities(id INTEGER);CREATE TABLE findings(id INTEGER PRIMARY KEY,title TEXT,severity TEXT,status TEXT,notes TEXT);CREATE TABLE finding_events(finding_id INTEGER,event_id INTEGER);CREATE TABLE detection_leads(id INTEGER PRIMARY KEY,engine TEXT,rule_id TEXT,title TEXT,severity TEXT,target TEXT,source TEXT,created_utc TEXT,raw TEXT);CREATE TABLE detection_lead_events(lead_id INTEGER,event_id INTEGER);INSERT INTO events VALUES(1,'2026-09-02T10:00:00Z','evtx','windows_event','WS-42','alice',NULL,NULL,'=Remote logon','evtx','evtx.db','evtx_events','Security.evtx:42');INSERT INTO entities VALUES(1);INSERT INTO findings VALUES(1,'Possible lateral movement','High','Confirmed','Reviewed by analyst');INSERT INTO finding_events VALUES(1,1);INSERT INTO detection_leads VALUES(7,'Hayabusa/Sigma','RULE-7','Remote execution','High','WS-42 | Security event 4624','SigmaHQ','2026-09-02T10:05:00Z','{}');INSERT INTO detection_lead_events VALUES(7,1);").unwrap();
         db.execute_batch("UPDATE events SET timestamp_utc='2026-09-02T13:00:00.123400+03:00';
             UPDATE detection_leads SET target='WS-42 | Security event 4624 | 2026-09-02T10:05:00.9876543Z';").unwrap();
+        db.execute(
+            "UPDATE detection_leads SET raw=?1",
+            [r#"{"Details":{"TargetUserName":"hidden_for_low"},"RecordID":119}"#],
+        )
+        .unwrap();
         drop(db);
         let report =
             generate_html_report(root.display().to_string(), vec![], vec![], None).unwrap();
@@ -1041,6 +939,10 @@ mod tests {
         assert!(html.contains("id=\"analyst-findings\""));
         assert!(html.contains("id=\"rule-matches\""));
         assert!(html.contains("How to verify a record"));
+        assert!(html.contains("hidden_for_low"));
+        assert!(html.contains("Target User Name"));
+        assert!(html.contains("Raw JSON"));
+        assert!(html.contains("Linked events"));
         let csv = export_timeline_csv(root.display().to_string()).unwrap();
         let csv_contents = fs::read_to_string(&csv).unwrap();
         assert!(csv_contents.contains("2026-09-02T13:00:00.123400+03:00"));
@@ -1071,9 +973,14 @@ mod tests {
             Some(vec!["Low".into()]),
         )
         .unwrap();
-        let html = fs::read_to_string(filtered).unwrap();
+        let html = fs::read_to_string(&filtered).unwrap();
         assert!(html.contains("Possible lateral movement"));
         assert!(!html.contains("RULE-7"));
+        assert!(!html.contains("hidden_for_low"));
+        assert_ne!(filtered, report);
+        assert!(fs::read_to_string(&report)
+            .unwrap()
+            .contains("hidden_for_low"));
         let only_leads = generate_html_report(
             root.display().to_string(),
             vec![1],

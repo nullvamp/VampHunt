@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-{script_hash}'; base-uri 'none'; form-action 'none'">
+<title>{title} · VampHunt investigation report</title>
+<style>{css}</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <div class="brand"><img src="data:image/svg+xml;base64,{logo}" alt="" width="26" height="26">VampHunt</div>
+  <nav aria-label="Report sections">
+    <a href="#case-summary">Case overview</a>
+    <a href="#analyst-findings">Analyst findings <b>{finding_count}</b></a>
+    <a href="#rule-matches">Rule matches <b>{lead_count}</b></a>
+    <a href="#report-details">Report notes</a>
+  </nav>
+  <div class="levels"><h3>Included by severity</h3><ul>{counts}</ul></div>
+  <button id="print" title="Print all included findings and matches, regardless of the filters below" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1"/></svg>Print report</button>
+</aside>
+<main>
+<header id="case-summary">
+  <div class="kicker">Investigation report</div>
+  <h1>{title}</h1>
+  <code class="case-id">{case_id}</code>
+  <dl class="byline">
+    <div><dt>Examiner</dt><dd>{examiner}</dd></div>
+    <div><dt>Case created</dt><dd>{created}</dd></div>
+    <div><dt>Report generated</dt><dd>{generated}</dd></div>
+  </dl>
+  <div class="scope"><span>Case data</span><b>{events}</b> events <b>{entities}</b> entities</div>
+  <p class="excluded" data-count="{excluded_findings}-{excluded_leads}">Omitted from this report · {excluded_findings} findings and {excluded_leads} rule matches</p>
+</header>
+<section id="analyst-findings"><h2>Analyst findings <span>{finding_count}</span></h2>

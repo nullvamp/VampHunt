@@ -1,3 +1,34 @@
+# VampHunt v0.2.7
+
+Already using VampHunt? Open **Updates**, select **Check for updates**, then **Download** and **Restart and update**. For a new installation, extract `VampHunt-v0.2.7-windows-x64.zip` and run `VampHunt.exe`.
+
+### ![][inspect] Rule match details
+
+- Open **Inspect matched source** to see why a rule matched and which records it used. Saved matches work without another scan.
+- Registry matches show the hive, key path, value name and value data separately. You can copy each field or the full set of details.
+- Switch to **Raw JSON** for the original engine output. Large records still open in parts.
+
+### ![][report] HTML reports
+
+- Reports now include the evidence behind each selected match, along with linked events and source references when available.
+- Search by rule, path or evidence text. Filter by severity or expand all matches to review them together.
+- Generate a new report to use the new layout. Existing reports stay unchanged.
+
+### ![][print] Printing and sharing
+
+- **Print report** includes every match you exported, even when a search or filter hides some on screen.
+- To leave results out of the file, change your selection in **Build report** before exporting. Check the saved paths, usernames and raw output before sharing.
+
+### ![][fixes] Fixes
+
+- Rules without a severity rating now appear under **Unknown** and can be included in reports.
+- Generating two HTML reports in the same second now saves both files.
+
+[inspect]: docs/release-icons/inspect.svg
+[report]: docs/release-icons/report.svg
+[print]: docs/release-icons/print.svg
+[fixes]: docs/release-icons/fixes.svg
+
 # VampHunt v0.2.6
 
 Download `VampHunt-v0.2.6-windows-x64.zip` for Windows, extract the folder and run `VampHunt.exe`. The ZIP includes Vamparser, the scan engines and a starter set of rules.

@@ -190,7 +190,7 @@ type GeneratedReport = {
 };
 
 type ReportTab = "findings" | "build" | "generated";
-const reportSeverityOptions = ["Critical", "High", "Medium", "Low"];
+const reportSeverityOptions = ["Critical", "High", "Medium", "Low", "Unknown"];
 
 const humanSize = (bytes: number) =>
   bytes < 1024
@@ -884,7 +884,9 @@ function App() {
         casePath: activeCase.path,
         excludedFindingIds,
         excludedLeadIds: [],
-        leadSeverities: includeReportLeads ? reportSeverities : [],
+        leadSeverities: includeReportLeads
+          ? reportSeverities.filter(level => level !== "Unknown" || leadCounts?.levels.Unknown)
+          : [],
       });
       await refreshGeneratedReports();
       setMessage(`Report saved: ${path}`);
@@ -2610,8 +2612,8 @@ function App() {
                     <small>REPORT CONTENT</small>
                     <h2>Choose what to include</h2>
                     <p>
-                      Select result types and severity levels. Every matching item
-                      is included automatically.
+                      Selected rule matches include saved evidence, original engine
+                      output and source paths. Review the file before sharing.
                     </p>
                   </div>
                   <div>
@@ -2663,7 +2665,7 @@ function App() {
                       <strong>Choose severity levels</strong>
                     </div>
                     <div className="report-severity-options">
-                      {reportSeverityOptions.map((severity) => (
+                      {reportSeverityOptions.filter(level => level !== "Unknown" || reportSeverityCounts[level]).map((severity) => (
                         <button
                           type="button"
                           key={severity}

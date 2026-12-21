@@ -67,6 +67,7 @@ impl Page {
 pub struct Source {
     text: String,
     more: bool,
+    details: Option<crate::match_details::Details>,
 }
 
 pub(crate) fn open(case_path: &str) -> Result<Option<Connection>, String> {
@@ -112,18 +113,33 @@ pub fn detection_source(case_path: String, lead_id: i64, part: usize) -> Result<
         .checked_mul(SOURCE_CHARS)
         .and_then(|v| v.checked_add(1))
         .ok_or("Invalid source position.")?;
-    let mut text: String = db
+    // Read one bounded window for the structured view. Keep the raw source paged.
+    let limit = if part == 0 {
+        crate::match_details::MAX_CHARS
+    } else {
+        SOURCE_CHARS
+    };
+    let (mut text, engine, rule): (String, String, String) = db
         .query_row(
-            "SELECT substr(raw,?2,?3) FROM detection_leads WHERE id=?1",
-            params![lead_id, start, SOURCE_CHARS + 1],
-            |r| r.get(0),
+            "SELECT substr(raw,?2,?3),engine,rule_id FROM detection_leads WHERE id=?1",
+            params![lead_id, start, limit + 1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| format!("Could not read the saved match: {e}"))?;
-    let more = text.chars().count() > SOURCE_CHARS;
-    if more {
-        text.pop();
+    let details = if part == 0 {
+        crate::match_details::parse(&engine, &rule, &text)
+    } else {
+        None
+    };
+    let boundary = text.char_indices().nth(SOURCE_CHARS);
+    if let Some((end, _)) = boundary {
+        text.truncate(end);
     }
-    Ok(Source { text, more })
+    Ok(Source {
+        text,
+        more: boundary.is_some(),
+        details,
+    })
 }
 
 pub fn detection_page(
@@ -292,6 +308,19 @@ mod tests {
         let tail = detection_source(path.clone(), 10, 1).unwrap();
         assert!(head.more && !tail.more);
         assert_eq!(head.text + &tail.text, raw);
+        let raw=serde_json::json!({"description":"Long record","evidence":{"file_name":"a".repeat(SOURCE_CHARS)}}).to_string();
+        let db = Connection::open(root.join("DATABASE/vamphunt.db")).unwrap();
+        db.execute(
+            "UPDATE detection_leads SET raw=?1,engine='VampHunt' WHERE id=10",
+            [&raw],
+        )
+        .unwrap();
+        drop(db);
+        let first = detection_source(path.clone(), 10, 0).unwrap();
+        let second = detection_source(path.clone(), 10, 1).unwrap();
+        assert_eq!(first.details.unwrap().reason, "Long record");
+        assert!(second.details.is_none());
+        assert_eq!(first.text + &second.text, raw);
         assert!(detection_source(path.clone(), 9999, 0).is_err());
         assert!(detection_page(
             path.clone(),

@@ -7,6 +7,7 @@ mod findings;
 mod investigation;
 mod jobs;
 mod leads;
+mod match_details;
 mod normalize;
 mod parsers;
 mod paths;

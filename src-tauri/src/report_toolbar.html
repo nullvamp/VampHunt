@@ -1,0 +1,10 @@
+<p class="muted">Review the evidence behind each match before drawing conclusions.</p>
+<div class="tools" hidden>
+  <label><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+    <input type="search" id="query" aria-label="Search rule matches" placeholder="Search rules, paths or evidence" autocomplete="off">
+  </label>
+  <select id="level" aria-label="Filter by severity"><option value="">All severities</option>{options}</select>
+  <button id="expand">Expand all</button>
+  <span role="status" id="result"></span>
+</div>
+<p id="empty" hidden>No matching records. <button id="reset">Clear filters</button></p>

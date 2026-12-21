@@ -48,6 +48,8 @@ test("only a generated investigation report completes the last stage", () => {
   ];
   assert.equal(workflowProgress({ ...ready, reports }).report, false);
   assert.equal(workflowProgress(ready).report, true);
+  const second = { ...html, name: "investigation-report-20261219-143501-1.html" };
+  assert.equal(workflowProgress({ ...ready, reports: [second] }).report, true);
 });
 
 test("partial and unsuccessful batches stay incomplete after reopening", () => {
