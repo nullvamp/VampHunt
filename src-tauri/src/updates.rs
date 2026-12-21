@@ -1,10 +1,10 @@
 //! Public GitHub feeds only. The UI supplies a catalog ID, never a URL or path.
+mod checks;
 mod install;
 pub(crate) mod kev;
 pub(crate) mod portable;
 
 use chrono::Utc;
-use rayon::prelude::*;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ use std::{
     sync::{LazyLock, Mutex, RwLock, RwLockReadGuard},
     time::Duration,
 };
+use tauri::Manager;
 use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
     Agent,
@@ -195,7 +196,6 @@ struct Remote {
     hash: String,
     sig_hash: String,
 }
-static REMOTES: LazyLock<Mutex<BTreeMap<String, Remote>>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Agent> = LazyLock::new(|| {
     Agent::config_builder()
         .tls_config(
@@ -212,9 +212,16 @@ static CLIENT: LazyLock<Agent> = LazyLock::new(|| {
         .into()
 });
 pub(crate) fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
+    request(url, limit, false).map_err(|e| match e {
+        checks::Failure::Other(message) => message,
+        checks::Failure::Limited(_) => "GitHub paused downloads. Try again later.".into(),
+    })
+}
+fn request(url: &str, limit: u64, catalog: bool) -> std::result::Result<Vec<u8>, checks::Failure> {
     let mut response = CLIENT
         .get(url)
         .config()
+        .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(if limit <= 4_194_304 {
             20
         } else {
@@ -222,13 +229,27 @@ pub(crate) fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
         })))
         .build()
         .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(403 | 429) => {
-                "GitHub request limit or access denied. Try again later.".to_string()
+        .map_err(|e| format!("GitHub request failed. {e}"))?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        if catalog && matches!(status, 403 | 429) {
+            let mut body = String::new();
+            let _ = response
+                .body_mut()
+                .as_reader()
+                .take(4096)
+                .read_to_string(&mut body);
+            if let Some(wait) = checks::rate_limit(
+                status,
+                response.headers(),
+                &body,
+                Utc::now().timestamp_millis(),
+            ) {
+                return Err(checks::Failure::Limited(wait));
             }
-            ureq::Error::StatusCode(404) => "GitHub returned 404".to_owned(),
-            _ => format!("GitHub request failed. {e}"),
-        })?;
+        }
+        return Err(format!("GitHub returned {status}").into());
+    }
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -237,7 +258,7 @@ pub(crate) fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(err)?;
     if bytes.len() as u64 > limit {
-        return Err("Download exceeds the size limit.".into());
+        return Err("Download exceeds the size limit.".to_string().into());
     }
     Ok(bytes)
 }
@@ -275,18 +296,23 @@ fn newer(f: &Feed, current: &str, next: &str) -> Result<bool> {
 fn valid_sha(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn lookup(f: &Feed) -> Result<Remote> {
+fn lookup(f: &Feed) -> std::result::Result<Remote, checks::Failure> {
     let suffix = if f.branch.is_empty() {
         "releases/latest".to_owned()
     } else {
         format!("commits/{}", f.branch)
     };
     let url = format!("https://api.github.com/repos/{}/{suffix}", f.repo);
-    let raw = match get(&url, 4_194_304) {
-        Err(e) if f.id == APP && e == "GitHub returned 404" => return Ok(Remote::default()),
+    let raw = match request(&url, 4_194_304, true) {
+        Err(checks::Failure::Other(e)) if f.id == APP && e == "GitHub returned 404" => {
+            return Ok(Remote::default())
+        }
         other => other?,
     };
-    let data: Value = serde_json::from_slice(&raw).map_err(err)?;
+    parse_remote(f, &raw).map_err(Into::into)
+}
+fn parse_remote(f: &Feed, raw: &[u8]) -> Result<Remote> {
+    let data: Value = serde_json::from_slice(raw).map_err(err)?;
     if !f.branch.is_empty() {
         let commit = data["sha"].as_str().unwrap_or("");
         if !valid_sha(commit, 40) {
@@ -382,11 +408,12 @@ fn installed<'a>(root: &Path, doc: &'a Value, f: &Feed) -> &'a str {
 fn can_install(f: &Feed, r: &Remote) -> bool {
     !f.branch.is_empty() || (!r.hash.is_empty() && (f.id != APP || !r.sig_hash.is_empty()))
 }
-fn inventory(root: &Path, errors: &BTreeMap<String, String>) -> Result<Value> {
+fn inventory(root: &Path, catalog: &checks::Catalog) -> Result<Value> {
     let _read = read_guard()?;
     let doc = manifest(root).unwrap_or_else(|_| json!({"sources":[]}));
-    let cache = REMOTES.lock().map_err(err)?;
-    Ok(Value::Array(FEEDS.iter().map(|f|{
+    let cache = &catalog.remotes;
+    let errors = &catalog.errors;
+    let items = FEEDS.iter().map(|f|{
         let current=installed(root,&doc,f);
         let r=cache.get(f.id);
         let next=r.map(|r|r.version.as_str()).unwrap_or("");
@@ -396,52 +423,31 @@ fn inventory(root: &Path, errors: &BTreeMap<String, String>) -> Result<Value> {
         json!({"id":f.id,"group":f.group,"name":f.name,"repo":f.repo,"optional":f.optional,"installed":current,
             "status":status,"error":errors.get(f.id),"latest":next,"notes":r.map(|x|x.notes.as_str()),"date":r.map(|x|&x.date),
             "available":r.is_some_and(|r|can_install(f,r)),"note":entry.and_then(|e|e["validation"].as_str())})
-    }).collect()))
+    }).collect::<Vec<_>>();
+    Ok(json!({"items":items, "schedule":catalog.schedule}))
 }
 
 #[tauri::command]
 pub async fn update_inventory(app: tauri::AppHandle) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        inventory(&crate::detections::rules_root(Some(&app)), &BTreeMap::new())
+        checks::run(
+            &crate::detections::rules_root(Some(&app)),
+            app.path().app_cache_dir().ok().as_deref(),
+            false,
+        )
     })
     .await
     .map_err(err)?
 }
-fn refresh(root: &Path) -> Result<Value> {
-    let _busy = BUSY
-        .try_lock()
-        .map_err(|_| "An update is already in progress.")?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .map_err(err)?;
-    let results = pool.install(|| {
-        FEEDS
-            .par_iter()
-            .map(|f| (f.id, lookup(f)))
-            .collect::<Vec<_>>()
-    });
-    let mut errors = BTreeMap::new();
-    {
-        let mut cache = REMOTES.lock().map_err(err)?;
-        cache.clear();
-        for (id, result) in results {
-            match result {
-                Ok(r) => {
-                    cache.insert(id.into(), r);
-                }
-                Err(e) => {
-                    errors.insert(id.into(), e);
-                }
-            }
-        }
-    }
-    inventory(root, &errors)
-}
+
 #[tauri::command]
 pub async fn check_updates(app: tauri::AppHandle) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        refresh(&crate::detections::rules_root(Some(&app)))
+        checks::run(
+            &crate::detections::rules_root(Some(&app)),
+            app.path().app_cache_dir().ok().as_deref(),
+            true,
+        )
     })
     .await
     .map_err(err)?
@@ -480,12 +486,7 @@ pub async fn install_update(app: tauri::AppHandle, id: String, expected: String)
             .try_lock()
             .map_err(|_| "An update is already in progress.")?;
         let f = feed(&id)?;
-        let r = REMOTES
-            .lock()
-            .map_err(err)?
-            .get(&id)
-            .cloned()
-            .ok_or("Check for updates again.")?;
+        let r = checks::remote(&id)?;
         if expected != r.version || expected.is_empty() {
             return Err("Version changed. Check again.".into());
         }
@@ -553,15 +554,14 @@ mod tests {
     fn check_public_catalog() {
         let root = PathBuf::from(std::env::var_os("VH_TEST_UPDATES").unwrap());
         assert!(root.ends_with("test-rules"));
-        let rows = refresh(&root).unwrap();
-        for row in rows.as_array().unwrap() {
+        let rows = checks::run(&root, None, true).unwrap();
+        for row in rows["items"].as_array().unwrap() {
             println!(
                 "{} {} {} {}",
                 row["name"], row["status"], row["latest"], row["error"]
             );
         }
-        let cache = REMOTES.lock().unwrap().clone();
-        assert_eq!(cache.len(), FEEDS.len());
+        assert!(FEEDS.iter().all(|f| checks::remote(f.id).is_ok()));
         let mut failed = vec![];
         for id in std::env::var("VH_TEST_INSTALL")
             .unwrap_or_default()
@@ -569,7 +569,7 @@ mod tests {
             .filter(|s| !s.is_empty())
         {
             println!("Testing {id}");
-            let result = install::install(&root, feed(id).unwrap(), &cache[id]);
+            let result = install::install(&root, feed(id).unwrap(), &checks::remote(id).unwrap());
             println!("{result:?}");
             if result.is_err() {
                 failed.push(id.to_owned());

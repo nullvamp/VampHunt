@@ -138,6 +138,20 @@
   cursor: default;
   opacity: 0.5;
 }
+.update-top .up-check {
+  min-width: 159px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.update-top .up-check:disabled {
+  color: #afb9cf;
+  background: #121720;
+  border-color: #282e3b;
+  opacity: 1;
+}
+.up-check:disabled svg {
+  color: #b4a0f7;
+}
 .update-view button:focus-visible,
 .updates-nav:focus-visible {
   outline: 2px solid #b4a0f7;

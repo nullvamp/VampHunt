@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   CheckCircle2,
   ChevronRight,
+  Clock3,
   Download,
   ExternalLink,
   FolderOpen,
@@ -16,7 +17,12 @@ import {
 import "./updates.css";
 import { UtcTime } from "./UtcTime";
 import { version } from "../package.json";
-import { checkDue, releaseText } from "./release";
+import {
+  autoCheckAt,
+  countdown,
+  releaseText,
+  type CheckSchedule,
+} from "./release";
 
 type ParserStatus = {
   state: "ready" | "missing" | "invalid";
@@ -49,7 +55,14 @@ type Item = {
 };
 type Entry = { id: string; name: string; date: string; referenced: boolean };
 type Overview = { version: string; rows: Entry[] };
-type Cached = { when: number; items: Item[] };
+type Cached = {
+  when: number;
+  items: Item[];
+  schedule: CheckSchedule;
+  checkedVersion?: string;
+};
+type Inventory = Pick<Cached, "items" | "schedule">;
+const initial: CheckSchedule = { checkedAt: 0, nextCheck: 0, limits: 0 };
 const key = "vamphunt:updates:v1";
 function cached(): Cached {
   try {
@@ -58,12 +71,87 @@ function cached(): Cached {
       Array.isArray(data?.items) &&
       Number.isFinite(data.when) &&
       Number.isFinite(new Date(data.when).getTime())
-    )
-      return data;
+    ) {
+      // Earlier builds saved a shared rate limit as a failure on every row.
+      if (
+        !data.schedule &&
+        data.items.some((i: Item) =>
+          i.error?.startsWith("GitHub request limit or access denied."),
+        )
+      ) {
+        const items = data.items.map((i: Item) =>
+          i.error?.startsWith("GitHub request limit or access denied.")
+            ? { ...i, status: "unchecked", error: undefined, available: false }
+            : i,
+        );
+        return { items, when: 0, schedule: initial };
+      }
+      return {
+        ...data,
+        checkedVersion:
+          data.checkedVersion ??
+          data.items.find((i: Item) => i.id === "vamphunt")?.installed,
+        schedule:
+          data.schedule &&
+          Number.isFinite(data.schedule.nextCheck) &&
+          Number.isFinite(data.schedule.checkedAt) &&
+          Number.isFinite(data.schedule.limits)
+            ? data.schedule
+            : { ...initial, checkedAt: data.when },
+      };
+    }
   } catch {
     /* A read-only WebView can still check manually. */
   }
-  return { when: 0, items: [] };
+  return { when: 0, items: [], schedule: initial };
+}
+function mergeInventory(fresh: Inventory, previous: Cached): Cached {
+  const schedule =
+    fresh.schedule.nextCheck >= previous.schedule.nextCheck ||
+    previous.schedule.nextCheck <= Date.now()
+      ? fresh.schedule
+      : previous.schedule;
+  const items = fresh.items.map((row) => {
+    const prior = previous.items.find((old) => old.id === row.id);
+    if (!prior) return row;
+    // Cached display fields cannot authorize a download in a new process.
+    if (row.status === "unchecked" && row.installed === prior.installed) {
+      if (schedule.limits && prior.status === "error")
+        return {
+          ...row,
+          latest: prior.latest,
+          date: prior.date,
+          notes: prior.notes,
+        };
+      return { ...prior, available: false, note: row.note };
+    }
+    if (row.status === "error" && prior.latest)
+      return {
+        ...row,
+        latest: prior.latest,
+        date: prior.date,
+        notes: prior.notes,
+      };
+    return row;
+  });
+  const checkedVersion =
+    fresh.items.some((i) => i.status !== "unchecked") && !schedule.limits
+      ? version
+      : previous.checkedVersion;
+  return {
+    items,
+    when: checkedVersion ? schedule.checkedAt || previous.when : previous.when,
+    schedule,
+    checkedVersion,
+  };
+}
+
+function persist(value: Cached) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* The in-memory catalog still works. */
+  }
 }
 const short = (value: string) =>
   value?.length === 40 ? value.slice(0, 9) : value;
@@ -79,9 +167,10 @@ const states: Record<Item["status"], string> = {
   error: "Check failed",
   unchecked: "Not checked",
 };
-let checking: Promise<Item[]> | undefined;
 export function useUpdates() {
   const [data, setData] = useState<Cached>(cached);
+  const [loaded, setLoaded] = useState(false);
+  const current = useRef(data);
   const [task, setTask] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
@@ -158,17 +247,21 @@ export function useUpdates() {
       setTask("");
     }
   };
-  const save = (items: Item[], when: number) => {
-    const value = { items, when };
+  const save = useCallback((value: Cached) => {
+    current.current = value;
     setData(value);
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      /* Keep in memory. */
-    }
-  };
+    persist(value);
+  }, []);
+  const refreshCatalog = useCallback(async () => {
+    if (Date.now() < current.current.schedule.nextCheck) return current.current;
+    const result = await invoke<Inventory>("check_updates");
+    const value = mergeInventory(result, current.current);
+    save(value);
+    return value;
+  }, [save]);
   const check = useCallback(async () => {
-    if (checkingNow.current) return;
+    if (checkingNow.current || Date.now() < current.current.schedule.nextCheck)
+      return;
     checkingNow.current = true;
     setTask("check");
     void refreshParser();
@@ -176,67 +269,57 @@ export function useUpdates() {
     setNotice("");
     setErrors({});
     try {
-      checking ??= invoke<Item[]>("check_updates").finally(() => {
-        checking = undefined;
-      });
-      const fresh = await checking;
-      if (!Array.isArray(fresh)) throw new Error("Update catalog unavailable.");
-      const previous = cached().items;
-      const items = fresh.map((row) => {
-        const prior = previous.find((old) => row.id === old.id);
-        if (row.status === "error" && prior?.latest)
-          return {
-            ...row,
-            latest: prior.latest,
-            date: prior.date,
-            notes: prior.notes,
-          };
-        return row;
-      });
-      save(items, Date.now());
+      await refreshCatalog();
     } catch (e) {
       setCheckError(String(e));
     } finally {
       checkingNow.current = false;
       setTask("");
     }
-  }, []);
+  }, [refreshCatalog, refreshParser]);
   useEffect(() => {
     let alive = true;
-    void invoke<Item[]>("update_inventory")
-      .then((rows) => {
-        if (!alive || !Array.isArray(rows) || checkingNow.current) return;
-        const saved = cached();
-        setData({
-          when: saved.when,
-          items: rows.map((row) => {
-            const prior = saved.items.find((item) => item.id === row.id);
-            return prior?.installed === row.installed
-              ? { ...prior, available: row.available }
-              : row;
-          }),
-        });
+    void invoke<Inventory>("update_inventory")
+      .then((result) => {
+        if (!alive || checkingNow.current) return;
+        const value = mergeInventory(result, current.current);
+        current.current = value;
+        setData(value);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
     return () => {
       alive = false;
     };
   }, []);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !loaded || task || checkError) return;
+    const due = autoCheckAt(data.schedule, data.checkedVersion, version);
+    if (due === undefined) return;
+    // A sleeping computer may wake after the deadline.
     const refresh = () => {
-      if (checkingNow.current) return;
-      const last = cached();
-      const app = last.items.find((row) => row.id === "vamphunt");
-      if (checkDue(last.when, app?.installed, version)) void check();
+      if (Date.now() >= due) void check();
     };
-    const timer = window.setTimeout(refresh, 4000);
-    const interval = window.setInterval(refresh, 3600000);
+    const timer = window.setTimeout(
+      refresh,
+      Math.max(4000, due - Date.now() + 250),
+    );
+    window.addEventListener("focus", refresh);
     return () => {
       window.clearTimeout(timer);
-      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
     };
-  }, [check, enabled]);
+  }, [
+    check,
+    enabled,
+    loaded,
+    task,
+    checkError,
+    data.schedule,
+    data.checkedVersion,
+  ]);
   const install = async (list: Item[]) => {
     if (checkingNow.current) return;
     checkingNow.current = true;
@@ -266,11 +349,10 @@ export function useUpdates() {
       }
       if (list.some((i) => !i.available)) {
         setTask("check");
-        const fresh = await invoke<Item[]>("check_updates");
-        if (!Array.isArray(fresh)) throw new Error("Check failed.");
         setCheckError("");
-        items = fresh;
-        save(items, Date.now());
+        const fresh = await refreshCatalog();
+        if (fresh.schedule.limits) return;
+        items = fresh.items;
       }
       for (const item of list) {
         const row = items.find((x) => x.id === item.id);
@@ -298,7 +380,7 @@ export function useUpdates() {
                 ? { ...x, installed: row.latest, status: "current", note }
                 : x,
             );
-            save(items, Date.now());
+            save({ ...current.current, items });
             setRevision((v) => v + 1);
           }
           successes++;
@@ -327,6 +409,7 @@ export function useUpdates() {
   };
   return {
     ...data,
+    loaded,
     parser,
     parserError,
     parserMessage,
@@ -471,6 +554,21 @@ export function Updates({
   onClose: () => void;
 }) {
   const { items, task, staged, errors, notice, enabled, when } = model;
+  const { nextCheck, limits } = model.schedule;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setNow(Date.now());
+    if (nextCheck <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= nextCheck) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [nextCheck]);
+  const wait = countdown(nextCheck, Math.max(now, Date.now()));
+  const limited = limits > 0 && !!wait;
+  const retry = enabled && limits > 0 && limits <= 3;
+  const needsCheck = (item: Item) => !!wait && !item.available;
   const { parser, parserError, parserMessage } = model;
   const needsParser = parser && parser.state !== "ready";
   const [parserExpanded, setParserExpanded] = useState(false);
@@ -506,6 +604,12 @@ export function Updates({
       return { tone: "active", label };
     }
     if (model.checkError) return { tone: "error", label: "Check failed" };
+    if (limited) return { tone: "update", label: "GitHub rate limit" };
+    if (limits)
+      return {
+        tone: "unchecked",
+        label: retry ? "Retry pending" : "Ready to check",
+      };
     if (failed)
       return {
         tone: "error",
@@ -521,8 +625,7 @@ export function Updates({
           pending.length +
           (pending.length === 1 ? " update available" : " updates available"),
       };
-    if (parserError)
-      return { tone: "error", label: "Parser check failed" };
+    if (parserError) return { tone: "error", label: "Parser check failed" };
     if (!items.length || items.some((i) => i.status === "unchecked"))
       return { tone: "unchecked", label: "Not checked" };
     if (items.some((i) => i.status === "unpublished"))
@@ -531,6 +634,14 @@ export function Updates({
   };
   const { tone, label } = summary();
   let message = model.checkError || notice;
+  if (!message && limited) {
+    const saved = items.some((i) => i.latest);
+    message =
+      (saved ? "Showing saved versions. " : "Installed versions are shown. ") +
+      (retry
+        ? "VampHunt will retry when the timer ends."
+        : "Check again when the timer ends.");
+  }
   if (!message && failed)
     message = "Showing last known versions where available. Retry later.";
   if (task) {
@@ -559,16 +670,47 @@ export function Updates({
             )}
           </p>
         </div>
-        <button disabled={!!task} onClick={() => void model.check()}>
-          <RefreshCw
-            size={14}
-            className={task === "check" ? "scan-spinner" : ""}
-          />
-          Check for updates
+        <button
+          className="up-check"
+          disabled={!!task || !model.loaded || !!wait}
+          title={
+            wait
+              ? limited
+                ? "GitHub temporarily limited requests from this network."
+                : "Saved results are shown. Full checks are available every 15 minutes."
+              : "Check for updates"
+          }
+          onClick={() => void model.check()}
+        >
+          {wait && task !== "check" ? (
+            <>
+              <Clock3 size={14} />
+              {limited && retry ? "Retry in " : "Check in "}
+              {wait}
+            </>
+          ) : (
+            <>
+              <RefreshCw
+                size={14}
+                className={task === "check" ? "scan-spinner" : ""}
+              />
+              Check for updates
+            </>
+          )}
         </button>
         <button
           className="up-primary"
-          disabled={disabled || !pending.length}
+          disabled={
+            disabled ||
+            !model.loaded ||
+            !pending.length ||
+            pending.some(needsCheck)
+          }
+          title={
+            pending.some(needsCheck)
+              ? "Check again after the timer ends to verify these downloads."
+              : undefined
+          }
           onClick={() => void model.install(pending)}
         >
           <Download size={14} />
@@ -591,7 +733,11 @@ export function Updates({
       {staged && (
         <div className="up-restart">
           <p>Restart to resume your workspace in VampHunt {staged}.</p>
-          <button className="up-primary" disabled={disabled} onClick={onRestart}>
+          <button
+            className="up-primary"
+            disabled={disabled}
+            onClick={onRestart}
+          >
             <RotateCw size={15} />
             Restart and update
           </button>
@@ -816,7 +962,12 @@ export function Updates({
                     {hasUpdate(row) && !ready ? (
                       <button
                         className="up-action"
-                        disabled={disabled}
+                        disabled={disabled || !model.loaded || needsCheck(row)}
+                        title={
+                          needsCheck(row)
+                            ? "Check again after the timer ends to verify this download."
+                            : undefined
+                        }
                         onClick={() => void model.install([row])}
                       >
                         {row.id === "vamphunt"
