@@ -3,7 +3,6 @@ use std::{
     collections::HashSet,
     time::{Duration, Instant},
 };
-use tauri_plugin_dialog::DialogExt;
 
 struct Folder {
     volume: usize,
@@ -206,7 +205,7 @@ fn exports_never_replace_files_or_publish_incomplete_bytes() {
 }
 #[tauri::command]
 pub(crate) async fn save_image_file(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     sessions: tauri::State<'_, Sessions>,
     session: String,
     file: FileSelection,
@@ -225,17 +224,10 @@ pub(crate) async fn save_image_file(
         } else {
             "evidence.bin"
         };
-        let Some(path) = app
-            .dialog()
-            .file()
-            .set_title("Save a copy under a new name")
-            .set_file_name(name)
-            .blocking_save_file()
-        else {
+        let Some(dest) = crate::native_picker::save(&window, name)? else {
             return Ok(Value::Null);
         };
-        let dest = path.into_path().map_err(|e| e.to_string())?;
-        save(&worker, file, &dest).map_err(|e| e.to_string())
+        save(&worker, file, Path::new(&dest)).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createRoot } from "react-dom/client";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { pickPath } from "./PathPicker";
 import {
   ChevronLeft,
   ChevronRight,
@@ -400,15 +400,10 @@ function PathField({
 }) {
   const browse = async (disk = false) => {
     try {
-      const selected = await openDialog({
+      const selected = await pickPath({
         title: disk ? "Choose a disk image" : browseTitle,
-        directory: disk ? false : directory,
-        multiple: false,
-        defaultPath: value.trim() || undefined,
-        filters: disk ? [{ name: "Disk images", extensions: imageExtensions }] :
-          !directory && extensions
-            ? [{ name: browseTitle, extensions }]
-            : undefined,
+        initial: readablePath(value.trim()),
+        extensions: disk ? imageExtensions : directory ? undefined : extensions,
       });
       if (typeof selected === "string") onChange(selected);
     } catch (error) {

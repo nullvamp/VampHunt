@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickPath } from "./PathPicker";
 import {
   CheckCircle2,
   ChevronRight,
@@ -221,11 +221,9 @@ export function useUpdates() {
     try {
       const source =
         method === "local"
-          ? await open({
+          ? await pickPath({
               title: "Choose Vamparser executable",
-              filters: [{ name: "Vamparser", extensions: ["exe"] }],
-              directory: false,
-              multiple: false,
+              extensions: ["exe"],
             })
           : null;
       if (method === "local" && !source) return;

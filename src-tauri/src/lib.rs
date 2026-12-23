@@ -22,16 +22,19 @@ mod mac_network;
 mod mac_files;
 mod mac_web;
 mod match_details;
+mod native_picker;
 mod normalize;
 mod parsers;
 mod paths;
+mod picker;
 mod platform;
 mod reports;
 mod updates;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if disk_image::browser::worker_requested()
+    if native_picker::worker_requested()
+        || disk_image::browser::worker_requested()
         || disk_image::worker_requested()
         || updates::portable::apply_if_requested()
     {
@@ -41,7 +44,6 @@ pub fn run() {
         .manage(disk_image::browser::Sessions::default())
         .manage(background::EventSearch::default())
         .manage(background::LeadSearch::default())
-        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             updates::update_inventory,
             updates::check_updates,
@@ -58,6 +60,9 @@ pub fn run() {
             disk_image::browser::browse_image,
             disk_image::browser::tools::save_image_file,
             disk_image::browser::close_image_browser,
+            native_picker::pick_native,
+            background::picker_locations,
+            background::picker_list,
             background::create_case,
             background::open_case,
             cases::delete_case,

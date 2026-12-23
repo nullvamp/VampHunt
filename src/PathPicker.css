@@ -1,0 +1,241 @@
+.path-picker {
+  width: min(820px, 94vw);
+  height: min(560px, 88vh);
+  padding: 0;
+  overflow: hidden;
+  color: #e8eaf1;
+  border: 1px solid #383d4d;
+  border-radius: 12px;
+  background: #111319;
+  font:
+    13px/1.45 "Segoe UI",
+    sans-serif;
+}
+.path-picker[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.path-picker::backdrop {
+  background: #05070bb8;
+}
+.path-picker button,
+.path-picker input {
+  color: inherit;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 0;
+  min-width: 0;
+  border-radius: 5px;
+}
+.path-picker button {
+  height: 32px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+}
+.path-picker button:hover:enabled {
+  background: #242936;
+  color: white;
+}
+.path-picker button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.path-picker button:focus-visible {
+  outline: 1px solid #b4a0f7;
+  outline-offset: -1px;
+}
+.path-picker svg {
+  flex-shrink: 0;
+}
+.pp-heading,
+.pp-toolbar,
+.pp-bottom,
+.pp-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 16px;
+}
+.pp-heading {
+  padding-bottom: 4px;
+}
+.pp-heading > svg,
+.pp-list svg {
+  color: #b4a0f7;
+}
+.pp-heading .pp-windows {
+  color: #c5cbda;
+  font-size: 12px;
+  border-color: #343947;
+  height: 28px;
+}
+.pp-bottom .pp-notice {
+  color: #efc78e;
+  font-size: 12px;
+  white-space: normal;
+}
+.pp-heading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.pp-toolbar {
+  border-bottom: 1px solid #2b303d;
+}
+.pp-toolbar form,
+.pp-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  background: #0b0e14;
+  border: 1px solid #343947;
+  border-radius: 6px;
+}
+.pp-toolbar form {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.pp-toolbar input {
+  width: 100%;
+  height: 32px;
+  outline: none;
+}
+.pp-toolbar input::placeholder,
+.pp-filter svg {
+  color: #939bb0;
+}
+.pp-toolbar form:focus-within,
+.pp-filter:focus-within {
+  border-color: #9781dc;
+}
+.pp-filter {
+  width: 180px;
+  padding-right: 7px;
+}
+.pp-body {
+  display: grid;
+  grid-template-columns: 162px minmax(0, 1fr);
+  min-height: 0;
+}
+.pp-places {
+  overflow: auto;
+  border-right: 1px solid #2b303d;
+  padding: 0 10px;
+}
+.pp-places > div + div {
+  margin-top: 14px;
+  border-top: 1px solid #2b303d;
+}
+.pp-places button {
+  width: 100%;
+  justify-content: flex-start;
+  color: #c7ccda;
+}
+.pp-places svg {
+  color: #aeb5c6;
+}
+.pp-label {
+  padding: 10px 8px 6px;
+  font-size: 10px;
+  color: #99a3ba;
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+.pp-content {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  background: #0e1117;
+  min-height: 0;
+  min-width: 0;
+}
+.pp-list {
+  padding: 4px 8px;
+  overflow: auto;
+}
+.pp-columns,
+.pp-list button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) 84px;
+  gap: 14px;
+  text-align: left;
+}
+.pp-columns.pp-label {
+  padding: 8px 17px;
+  background: #191c24;
+}
+.pp-list button > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.pp-list button > span:last-child {
+  color: #a3abc1;
+  font-size: 12px;
+}
+.pp-list b,
+.pp-bottom span,
+.pp-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: normal;
+}
+.pp-places button[aria-current="true"],
+.pp-list button[aria-pressed="true"],
+.pp-list button[aria-pressed="true"]:enabled:hover {
+  color: #ede8ff;
+  background: #2d2542;
+}
+.pp-hint {
+  text-align: center;
+  margin: 56px 24px;
+  overflow-wrap: anywhere;
+  color: #afb6c8;
+}
+.pp-hint[role="alert"] {
+  color: #ffa6b4;
+}
+.pp-meta {
+  min-height: 36px;
+  padding: 4px 10px 4px 16px;
+  font-size: 12px;
+  color: #a1aac1;
+}
+.pp-meta button {
+  height: 26px;
+}
+.pp-meta span {
+  flex: 1;
+  white-space: pre;
+}
+.pp-bottom {
+  background: #191c24;
+  border-top: 1px solid #2b303d;
+}
+.pp-bottom span {
+  flex: 1;
+  color: #c4cad9;
+}
+.pp-bottom button {
+  padding: 0 15px;
+  border-color: #3a4050;
+}
+.pp-bottom button.pp-primary {
+  color: #12101c;
+  background: #b4a0f7;
+  border: none;
+  font-weight: 600;
+}
+.pp-bottom button.pp-primary:hover:enabled {
+  background: #c5b4ff;
+  color: #12101c;
+}

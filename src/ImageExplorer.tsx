@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open as choose } from "@tauri-apps/plugin-dialog";
+import { pickPath } from "./PathPicker";
 import {
   ArrowUp,
   ChevronLeft,
@@ -1146,11 +1146,10 @@ export function ImageExplorer({
   }
   async function browse() {
     try {
-      const selected = await choose({
+      const selected = await pickPath({
         title: "Open disk image read-only",
-        multiple: false,
-        directory: false,
-        filters: [{ name: "Disk images", extensions: imageExtensions }],
+        initial: path,
+        extensions: imageExtensions,
       });
       if (typeof selected === "string") open(selected);
     } catch (e) {

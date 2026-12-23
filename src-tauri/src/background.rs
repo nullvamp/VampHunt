@@ -1,7 +1,7 @@
 //! Keep the Windows message pump and Tokio workers free while SQLite, disk
 //! access and external tools run. The synchronous implementations remain
 //! usable by other background jobs and by the case regression tests.
-use crate::{cases, detections, findings, investigation, jobs, leads, reports};
+use crate::{cases, detections, findings, investigation, jobs, leads, picker, reports};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -24,6 +24,8 @@ macro_rules! command {
     };
 }
 
+command!(picker::picker_locations(app: tauri::AppHandle) -> Vec<picker::Location>);
+command!(picker::picker_list(request: picker::Request) -> picker::Listing);
 command!(cases::open_case(case_path: String) -> cases::CaseSummary);
 command!(cases::create_case(base_path: String, name: String, examiner: String) -> cases::CaseSummary);
 command!(jobs::list_parser_jobs(case_path: String) -> Vec<jobs::ParserJobRecord>);

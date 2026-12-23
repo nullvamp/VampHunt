@@ -1,0 +1,4 @@
+# Keep the portable Windows build and its native disk readers on the same
+# C++ runtime even on PCs with an older Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
