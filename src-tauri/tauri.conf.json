@@ -34,8 +34,6 @@
     "targets": "all",
     "externalBin": ["binaries/vamparser"],
     "resources": {
-      "../docs/DISK-IMAGE-LICENSES.txt": "DISK-IMAGE-LICENSES.txt",
-      "../docs/JOURNAL-LICENSES.txt": "JOURNAL-LICENSES.txt",
       "../rules/manifest.json": "rules/manifest.json",
       "../rules/active/yara-core/packages/core/yara-rules-core.yar": "rules/active/yara-core/packages/core/yara-rules-core.yar",
       "../rules/active/sigma-core": "rules/active/sigma-core",

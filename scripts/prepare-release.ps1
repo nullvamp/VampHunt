@@ -31,10 +31,10 @@ try {
 }
 $zip = Join-Path $dest "VampHunt-v$version-windows-x64.zip"
 # Only bundled dependencies. No user-created rules, cases, caches or signing material.
-$files = @('vamphunt.exe','vamparser.exe','rules/manifest.json','rules/vamphunt/correlations.json',
+$files = @('vamparser.exe','rules/manifest.json','rules/vamphunt/correlations.json',
     'rules/active/yara-core','rules/active/yara-x','rules/active/sigma-core','rules/active/hayabusa-engine',
     'rules/active/hayabusa-rules','rules/active/chainsaw-engine','rules/active/chainsaw-rules')
-& tar.exe -a -cf $zip -C $bin @files -C (Join-Path $repo 'docs') SOOTMARK-LICENSE.txt JOURNAL-LICENSES.txt SLEUTHKIT-LICENSES.txt DISK-IMAGE-LICENSES.txt
+& tar.exe -a -cf $zip -C $dest VampHunt.exe -C $bin @files
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
 Get-FileHash -LiteralPath $exe,"$exe.sig",$zip | ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
     Set-Content -LiteralPath (Join-Path $dest 'SHA256SUMS.txt') -Encoding Ascii
