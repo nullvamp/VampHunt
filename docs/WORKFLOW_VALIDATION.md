@@ -1,5 +1,20 @@
 # Workflow validation
 
+## Large disk imports
+
+Run these tests against the compiled Windows app. Each uses a temporary
+64 MiB FAT image with 128 folders and a deleted file at the end.
+
+```powershell
+python tests/disk_image_large.py src-tauri/target/release/vamphunt.exe
+python tests/disk_image_large.py src-tauri/target/release/vamphunt.exe --live
+```
+
+The first import checks more than a million deleted records. The second
+uses compact import to walk over a million live files before recovery.
+Both verify the recovered contents, the audit hash, free space processing
+and the original image hash.
+
 ## Disk images in 0.4.4
 
 ```powershell

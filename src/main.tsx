@@ -61,7 +61,18 @@ type CaseSummary = {
   path: string;
   created_utc: string;
 };
-type ImageProgress = { stage: "inspect" | "verify" | "hash" | "extract" | "recover" | "free"; bytes: number; total: number; files: number };
+type ImageProgress = { stage: "inspect" | "verify" | "hash" | "extract" | "recover" | "free"; bytes: number; total: number; files: number; checked?: number };
+
+function imageProgressText(p: ImageProgress) {
+  if (p.stage === "inspect") return "Checking the disk layout…";
+  if (p.stage === "hash" || p.stage === "verify") {
+    return `${p.stage === "verify" ? "Verifying EWF media" : "Hashing source files"} · ${humanSize(p.bytes)} of ${humanSize(p.total)}`;
+  }
+  const [action, unit] = p.stage === "recover" ? ["Recovering deleted files", "deleted records"]
+    : p.stage === "free" ? ["Reading unallocated space", "chunks"] : ["Extracting files", "entries"];
+  const checked = p.checked ? ` · ${p.checked.toLocaleString()} ${unit} checked on this volume` : "";
+  return `${action}${checked} · ${p.files.toLocaleString()} files saved in total · ${humanSize(p.bytes)}`;
+}
 type RecoveryCoverage = {
   requested: { deleted: boolean; unallocated: boolean };
   deleted_files: number; metadata_only: number; free_bytes: number;
@@ -2199,9 +2210,7 @@ function App() {
               )}
               {imageProgress ? <div className="image-progress" role="status">
                 <progress aria-label="Disk image import" value={imageProgress.total ? imageProgress.bytes : undefined} max={imageProgress.total || 1} />
-                <span>{imageProgress.stage === "inspect" ? "Checking the disk layout…" : (imageProgress.stage === "hash" || imageProgress.stage === "verify")
-                  ? `${imageProgress.stage === "verify" ? "Verifying EWF media" : "Hashing source files"} · ${humanSize(imageProgress.bytes)} of ${humanSize(imageProgress.total)}`
-                  : `${imageProgress.stage === "recover" ? "Recovering deleted files" : imageProgress.stage === "free" ? "Reading unallocated space" : "Extracting files"} · ${imageProgress.files.toLocaleString()} saved · ${humanSize(imageProgress.bytes)}`}</span>
+                <span>{imageProgressText(imageProgress)}</span>
               </div> : <p>{readablePath(message)}</p>}
             </section>
             {inventory && (

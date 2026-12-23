@@ -55,13 +55,6 @@ impl Read for Stream {
 }
 
 impl Sink<'_, '_> {
-    fn count(&mut self) -> Result<()> {
-        self.out.entries += 1;
-        if self.out.entries > 1_000_000 {
-            return Err("The recovery entry limit was reached. Select a smaller volume.".into());
-        }
-        Ok(())
-    }
     fn save(
         &mut self,
         path: &Path,
@@ -91,7 +84,10 @@ impl Sink<'_, '_> {
         first: i64,
         reason: Option<&str>,
     ) -> Result<()> {
-        self.count()?;
+        // A deleted name can be a metadata-only record. Count it even when
+        // there are no file bytes to copy and no write progress callbacks.
+        self.out.checked += 1;
+        self.out.progress(0)?;
         let volume = &self.volume;
         let mut info = json!({"method":"deleted","volume":volume.folder,"record":id,"source_path":format!("{dir}{name}"),
             "reported_bytes":u64::try_from(size).ok(),"first_volume_offset":u64::try_from(first).ok(),
@@ -123,7 +119,7 @@ impl Sink<'_, '_> {
         };
         let path = PathBuf::from("Recovered")
             .join(&volume.folder)
-            .join(format!("Record-{id}-{}", self.out.entries))
+            .join(format!("Record-{id}-{}", self.out.checked))
             .join(leaf);
         if self.save(&path, size as u64, Stream(attr, 0), info)? {
             self.volume.recovery.deleted_files += 1;
@@ -137,18 +133,13 @@ impl Sink<'_, '_> {
             .checked_add(len)
             .filter(|e| *e <= self.view.size)
             .ok_or("Free blocks outside the partition")?;
-        if self.out.phase != "free" {
-            self.out.phase = "free";
-            super::progress(self.out.stage, "free", self.out.bytes, 0, self.out.files)?;
-        }
         const STEP: u64 = 8 * 1024 * 1024;
         const OVERLAP: u64 = 64 * 1024;
         let mut buf = std::mem::take(&mut self.buffer);
         let mut offset = start;
         let mut carver = carve::Carver::default();
         while offset < end {
-            self.count()?;
-            let next = (offset + STEP).min(end);
+            let next = offset.saturating_add(STEP).min(end);
             let base = offset.saturating_sub(OVERLAP).max(start);
             buf.resize((next - base) as usize, 0);
             self.view.read_exact_at(base, &mut buf)?;
@@ -161,9 +152,9 @@ impl Sink<'_, '_> {
                 return Err("Could not save all unallocated blocks.".into());
             }
             self.volume.recovery.chunks += 1;
+            self.out.checked = self.volume.recovery.chunks;
             self.volume.recovery.free_bytes += next - offset;
             carver.feed(offset,&buf[(offset-base) as usize..],|pos,ext,data|{
-                self.count()?;
                 let path=PathBuf::from("Carved").join(&self.volume.folder).join(format!("offset-{pos:016x}.{ext}"));
                 let info=json!({"method":"carved","volume":self.volume.folder,"volume_offset":pos,"disk_offset":self.volume.offset+pos,"format":ext});
                 if self.save(&path,data.len() as u64,data,info)? {self.volume.recovery.carved+=1;}
@@ -209,6 +200,13 @@ unsafe extern "C" fn record(
     reason: *const c_char,
 ) -> i32 {
     let s = &mut *ctx.cast::<Sink>();
+    if s.out.checked >= super::directory_budget(s.view.size) {
+        s.volume.recovery.warnings.push(format!(
+            "Deleted file search stopped after {} records. The directory count exceeds the expected range for this volume. Earlier results were saved.",
+            s.out.checked
+        ));
+        return 1;
+    }
     let reason = (!reason.is_null()).then(|| CStr::from_ptr(reason).to_string_lossy());
     let r = s.deleted(
         &CStr::from_ptr(dir).to_string_lossy(),
@@ -227,6 +225,14 @@ unsafe extern "C" fn record(
 }
 unsafe extern "C" fn extent(ctx: *mut c_void, start: u64, len: u64) -> i32 {
     let s = &mut *ctx.cast::<Sink>();
+    // Fragmentation changes the chunk count, never the number of usable
+    // bytes. Overlap for YARA is excluded from free_bytes.
+    if len == 0 || len > s.view.size.saturating_sub(s.volume.recovery.free_bytes) {
+        s.volume.recovery.warnings.push(
+            "Free space search stopped because the allocation map exceeds the volume size. Earlier results were saved.".into(),
+        );
+        return 1;
+    }
     if let Err(e) = s.extent(start, len) {
         s.error = Some(e);
         return 1;
@@ -253,25 +259,44 @@ pub(super) fn run(
             return Ok(());
         }
     }
-    out.phase = if options.deleted { "recover" } else { "free" };
+    // Each native walk can stop independently. In particular, a damaged
+    // directory tree must not suppress a requested free-space search.
+    if options.deleted && kind != 5 {
+        walk(out, volume, &view, kind, true)?;
+    }
+    if options.unallocated {
+        walk(out, volume, &view, kind, false)?;
+    }
+    Ok(())
+}
+
+fn walk(
+    out: &mut Export,
+    volume: &mut Volume,
+    view: &View,
+    kind: i32,
+    deleted: bool,
+) -> Result<()> {
+    out.phase = if deleted { "recover" } else { "free" };
+    out.checked = 0;
     super::progress(out.stage, out.phase, out.bytes, 0, out.files)?;
     let mut s = Sink {
         out,
         volume,
-        view: &view,
+        view,
         error: None,
         buffer: Vec::new(),
     };
     let status = unsafe {
         tsk_reader::vh_recover(
-            std::ptr::from_ref(&view).cast_mut().cast(),
+            std::ptr::from_ref(view).cast_mut().cast(),
             view.size.try_into()?,
             kind,
             s.volume.apfs_block.unwrap_or_default(),
             read_at,
             std::ptr::from_mut(&mut s).cast(),
-            options.deleted.then_some(record),
-            options.unallocated.then_some(extent),
+            deleted.then_some(record),
+            (!deleted).then_some(extent),
         )
     };
     if let Some(e) = s.error {
@@ -279,7 +304,11 @@ pub(super) fn run(
     }
     let warnings = &mut s.volume.recovery.warnings;
     if status < 0 {
-        warnings.push("Recovery could not open the filesystem.".into())
+        warnings.push(if deleted {
+            "Deleted file search could not open the filesystem.".into()
+        } else {
+            "Free space search could not open the filesystem.".into()
+        })
     } else {
         if status & 1 != 0 {
             warnings.push("Deleted file search was incomplete.".into())

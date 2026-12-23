@@ -117,6 +117,11 @@ the filesystem's allocation map. A deleted name with missing or reused data
 stays in the audit log. Files saved under `Recovered` are candidates. FAT can
 lose the first letter of a name and the original order of the file's blocks.
 
+During recovery, **deleted records checked** includes names whose contents
+are gone. The saved file count can stay the same while this number grows.
+Expand the image in **Evidence** to see recovered files, records with
+metadata only and any warnings for each volume.
+
 Choose **Include unallocated space** to save free blocks for YARA and look
 for contiguous PNG, JPEG, GIF, BMP, WebP, WAV, AVI, PDF, ZIP and SQLite
 files by signature. For fragmented files, recovery uses surviving filesystem

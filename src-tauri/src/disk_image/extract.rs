@@ -13,7 +13,6 @@ use std::{
     time::Instant,
 };
 
-const MAX_ENTRIES: u64 = 1_000_000;
 const MAX_DEPTH: usize = 64;
 const RESERVE: u64 = 1024 * 1024 * 1024;
 
@@ -88,7 +87,8 @@ pub struct Export<'a> {
     pub stage: &'a Path,
     pub files: u64,
     pub bytes: u64,
-    pub entries: u64,
+    live_entries: u64,
+    pub(super) checked: u64,
     pub artifacts_only: bool,
     pub scan: bool,
     pub deferred: u64,
@@ -108,7 +108,8 @@ impl<'a> Export<'a> {
             stage,
             files: 0,
             bytes: 0,
-            entries: 0,
+            live_entries: 0,
+            checked: 0,
             artifacts_only: false,
             scan: false,
             deferred: 0,
@@ -122,22 +123,33 @@ impl<'a> Export<'a> {
             tick: Instant::now(),
         })
     }
-    fn progress(&mut self, extra: u64) -> Result<()> {
+    pub(super) fn progress(&mut self, extra: u64) -> Result<()> {
         if self.tick.elapsed().as_millis() >= 350 {
-            super::progress(self.stage, self.phase, self.bytes + extra, 0, self.files)?;
+            super::progress_with_count(
+                self.stage,
+                self.phase,
+                self.bytes + extra,
+                0,
+                self.files,
+                self.checked,
+            )?;
             self.tick = Instant::now();
         }
         Ok(())
     }
-    fn path(&mut self, v: &mut Volume, parent: &Path, name: &str) -> Result<Option<PathBuf>> {
-        self.entries += 1;
-        if self.entries > MAX_ENTRIES {
-            return Err("More than one million entries. Import a smaller collection.".into());
+    fn visit_live(&mut self, v: &Volume) -> Result<()> {
+        if self.live_entries >= super::directory_budget(v.size) {
+            return Err("Unusually many directory entries for the volume size. Check the filesystem for repeated directory references.".into());
         }
-        self.progress(0)?;
+        self.live_entries += 1;
+        self.checked = self.live_entries;
+        self.progress(0)
+    }
+    fn path(&mut self, v: &mut Volume, parent: &Path, name: &str) -> Result<Option<PathBuf>> {
         if name == "." || name == ".." {
             return Ok(None);
         }
+        self.visit_live(v)?;
         if !safe_name(name) || parent.components().count() > MAX_DEPTH {
             self.skip(
                 v,
@@ -300,6 +312,8 @@ impl<'a> Export<'a> {
     }
     pub fn volume(&mut self, v: &mut Volume, mut view: View) -> Result<()> {
         self.phase = "extract";
+        self.live_entries = 0;
+        self.checked = 0;
         let root = PathBuf::from(&v.folder);
         self.folder(v, &root)?;
         match v.filesystem.as_str() {
@@ -598,14 +612,11 @@ impl<'a> Export<'a> {
                 } else if main {
                     path.clone()
                 } else {
-                    self.entries += 1;
-                    if self.entries > MAX_ENTRIES {
-                        return Err("NTFS stream limit reached.".into());
-                    }
+                    self.visit_live(v)?;
                     let folder = PathBuf::from("Streams").join(&v.folder).join(format!(
                         "Record-{id}-{}-{}",
                         attr.instance(),
-                        self.entries
+                        self.live_entries
                     ));
                     if !self.scan {
                         fs::create_dir_all(self.stage.join("data").join(&folder))?;

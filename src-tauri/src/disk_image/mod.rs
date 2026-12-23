@@ -116,17 +116,37 @@ pub(crate) struct Progress {
     bytes: u64,
     total: u64,
     files: u64,
+    #[serde(default)]
+    checked: u64,
 }
 fn progress(dir: &Path, stage: &str, bytes: u64, total: u64, files: u64) -> Result<()> {
+    progress_with_count(dir, stage, bytes, total, files, 0)
+}
+fn progress_with_count(
+    dir: &Path,
+    stage: &str,
+    bytes: u64,
+    total: u64,
+    files: u64,
+    checked: u64,
+) -> Result<()> {
     let update = Progress {
         stage: stage.into(),
         bytes,
         total,
         files,
+        checked,
     };
     // A missed status refresh must not invalidate a successful evidence read.
     let _ = fs::write(dir.join("progress.json"), serde_json::to_vec(&update)?);
     Ok(())
+}
+
+// Bound malformed directory walks by the size of the current filesystem.
+// A FAT directory slot occupies 32 bytes. Retain the old allowance on small
+// volumes, including those with short directory entries or resident streams.
+fn directory_budget(volume_bytes: u64) -> u64 {
+    (volume_bytes / 32).max(1_000_000)
 }
 
 pub fn extension(p: &Path) -> String {
