@@ -735,6 +735,39 @@ header p,
   margin: 5px 0 0;
   font-size: 18px;
 }
+.job-review {
+  padding: 14px 20px;
+  max-height: 36vh;
+  overflow: auto;
+  border-bottom: 1px solid var(--vh-border);
+  color: var(--vh-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.job-review strong { color: var(--vh-text); }
+.job-review b { color: var(--vh-warn); }
+.job-review > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.job-review code { display: block; margin-top: 3px; font: 12px/1.5 var(--vh-mono); }
+.job-review p { margin: 8px 0 0; color: #b4a0f7; }
+.job-review button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--vh-accent-soft);
+  border: 1px solid var(--vh-border-strong);
+  color: var(--vh-text);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.job-review button:hover:enabled { border-color: var(--vh-accent); }
 .stop-job {
   display: flex;
   align-items: center;

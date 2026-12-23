@@ -2,6 +2,41 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { matchingArtifacts, parserInputs } from "../src/artifacts.ts";
 
+test("automatic jobs use the evidence OS and retain cross-platform formats", () => {
+  const specific = [
+    ["registry", "Windows/system32/config/SYSTEM"],
+    ["linux-system", "etc/passwd"],
+    ["linux-access", "etc/sudoers.d/admin"],
+    ["macos-accounts", "User.plist"],
+  ].map(([parser, path]) => ({ parser, path }));
+  const shared = [
+    ["browser-history", "Default/History"], ["linux-access", "User/.ssh/authorized_keys"],
+    ["linux-history", "User/.bash_history"], ["mft", "$MFT"], ["linux-container-log", "container.log"],
+  ].map(([parser, path]) => ({ parser, path }));
+  const items = [...specific, ...shared];
+  const plan = os => parserInputs(items, "collection", os);
+  assert.deepEqual(plan("Windows"), [specific[0], ...shared]);
+  assert.deepEqual(plan("Linux"), [specific[1], specific[2], ...shared]);
+  assert.deepEqual(plan("macOS"), [specific[2], specific[3], ...shared]);
+  for (const os of [undefined, "Mixed", "Unknown"]) assert.deepEqual(plan(os), items);
+});
+
+test("a saved Splunk inventory cannot start a Linux system job, even on a mixed disk", () => {
+  const valid = { parser: "linux-system", path: "Volume-02/etc/passwd" };
+  const stale = [
+    "Volume-03/Program Files/SplunkUniversalForwarder/etc/passwd",
+    "Volume-03\\Program Files\\SPLUNK\\etc\\group",
+    "opt/splunk/etc/hostname",
+    "opt/splunk/etc/os-release",
+  ].map(path => ({ parser: "linux-system", path }));
+  const items = [...stale, valid];
+  for (const os of ["Linux", "Mixed", "Unknown", undefined]) {
+    assert.deepEqual(parserInputs(items, "disk", os), [valid]);
+  }
+  assert.deepEqual(parserInputs(items, "disk", "Windows"), []);
+  assert.equal(items.length, 5);
+});
+
 test("journals stay separate and audit rotations share a job only within one directory", () => {
   const files = [
     { parser: "linux-journal", path: "journal/a/system.journal" },

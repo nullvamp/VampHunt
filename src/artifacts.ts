@@ -6,10 +6,37 @@ export type Artifact = {
   confidence: string;
 };
 
-export function parserInputs(artifacts: Artifact[], root: string): Artifact[] {
+// These formats also occur outside their original platform (Windows OpenSSH,
+// Git Bash, Docker Desktop, browser profiles and mounted NTFS volumes).
+const shared = new Set([
+  "browser-history", "powershell-history", "linux-history", "linux-access",
+  "linux-container", "linux-container-log", "mft", "usn", "ntfs-log",
+]);
+const windows = new Set([
+  "evtx", "scheduled-tasks", "defender-history", "windows-search", "timeline",
+  "pca", "wer", "wmi", "registry", "amcache", "shimcache", "shimcache-hive",
+  "prefetch", "srum", "recycle-bin", "lnk", "jump-lists",
+]);
+
+export function parserApplies(parser: string, path: string, system?: string) {
+  // Older inventories classified Splunk's application accounts as OS users.
+  if (parser === "linux-system" &&
+      /(?:^|[\\/])splunk(?:universalforwarder)?[\\/]etc[\\/](?:passwd|group|hostname|os-release)$/i.test(path))
+    return false;
+  if (system === "Windows" && parser === "linux-access" &&
+      /(?:^|[\\/])(?:sudoers|sudoers\.d[\\/][^\\/]+)$/i.test(path))
+    return false;
+  if (shared.has(parser) || !system || !["Windows", "Linux", "macOS"].includes(system))
+    return true;
+  if (parser.startsWith("linux-")) return system === "Linux";
+  if (parser.startsWith("macos-")) return system === "macOS";
+  return !windows.has(parser) || system === "Windows";
+}
+
+export function parserInputs(artifacts: Artifact[], root: string, system?: string): Artifact[] {
   const inputs = new Map<string, Artifact>();
   for (const item of artifacts) {
-    if (!item.parser) continue;
+    if (!item.parser || !parserApplies(item.parser, item.path, system)) continue;
     // The native folder parsers only read their usual extensions.
     const batch = item.parser === "scheduled-tasks" ||
       item.parser === "jump-lists" || item.parser === "recycle-bin" ||

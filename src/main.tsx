@@ -27,7 +27,7 @@ import {
 import "./styles.css";
 import { LinuxContext, SocketAddresses, type HostContext } from "./LinuxContext";
 import { ExitConfirmation } from "./ExitConfirmation";
-import { type Artifact, parserInputs, matchingArtifacts } from "./artifacts";
+import { type Artifact, parserApplies, parserInputs, matchingArtifacts } from "./artifacts";
 import { UtcText, UtcTime } from "./UtcTime";
 import { AuditRecords } from "./AuditRecords";
 import { Updates, useUpdates } from "./Updates";
@@ -44,8 +44,10 @@ import { EventTable, type TimelineEvent } from "./EventTable";
 import { defaultEventTextSize, EventTextSize, eventTextSizes } from "./EventTextSize";
 import {
   batchJobId,
+  evidenceKey,
   parserProgress,
   restoredProgress,
+  retryJobId,
   workflowProgress,
   type Stage,
   type View,
@@ -100,6 +102,9 @@ type Inventory = {
   unreadable: number;
 };
 type SavedEvidence = { path: string; inventory: Inventory | null; available?: boolean };
+function detectedSystem(inventory?: Inventory | null) {
+  return inventory?.profile?.checked ? inventory.profile.system : undefined;
+}
 type EvidenceImport = {
   path: string;
   files: number;
@@ -598,6 +603,10 @@ function EvidenceTable({ inventory, busy, ready, onParse }: {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const rows = useMemo(() => matchingArtifacts(inventory.artifacts, search), [inventory, search]);
+  const system = detectedSystem(inventory);
+  const manual = useMemo(() => new Set(inventory.artifacts.filter(item =>
+    item.parser && !parserApplies(item.parser, item.path, system)
+  )), [inventory, system]);
   const size = 100;
   const start = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1)) * size;
   const end = Math.min(rows.length, start + size);
@@ -607,6 +616,10 @@ function EvidenceTable({ inventory, busy, ready, onParse }: {
     {inventory.truncated && <p className="artifact-note" role="status">
       Showing {format(inventory.artifacts.length)} of {format(found)} artifacts.
       Refresh inventory on older cases before parsing. Folder jobs scan the entire collection.
+    </p>}
+    {!!manual.size && <p className="artifact-note">
+      {manual.size.toLocaleString()} {manual.size === 1 ? "file is" : "files are"} outside the automatic parser selection
+      {system && system !== "Unknown" ? " (" + system + ")" : ""}. Use Manual to parse a file separately.
     </p>}
     <div className="artifact-tools">
       <label><Search size={15} /><input type="search" placeholder="Find a path or artifact type"
@@ -625,10 +638,11 @@ function EvidenceTable({ inventory, busy, ready, onParse }: {
           <span title={readablePath(item.path)}>{readablePath(item.path)}</span>
           <span>{item.kind}</span><span>{humanSize(item.size)}</span>
           <button disabled={busy || !item.parser || !ready}
-            title={!ready ? "Restore Vamparser in Updates" : item.parser === "linux-audit"
+            title={!ready ? "Restore Vamparser in Updates" : manual.has(item)
+              ? "Excluded from Parse discovered. Run this parser separately." : item.parser === "linux-audit"
               ? "Parse this audit log and its rotations in the same folder" : item.parser === "linux-processes"
                 ? "Parse saved processes and match their socket descriptors and container groups" : "Parse this file"}
-            onClick={() => onParse(item)}><Play size={13} />Parse</button>
+            onClick={() => onParse(item)}><Play size={13} />{manual.has(item) ? "Manual" : "Parse"}</button>
         </div>
       ))}
     </div>
@@ -662,6 +676,11 @@ function App() {
   // successful discovery or a restored case record can supply a scan target.
   const evidence = savedEvidence?.path === evidencePath ? savedEvidence : null;
   const inventory = evidence?.inventory ?? null;
+  const parserSystem = detectedSystem(inventory);
+  const parserTasks = useMemo(() =>
+    inventory ? parserInputs(inventory.artifacts, evidencePath, parserSystem) : [],
+    [inventory, evidencePath, parserSystem],
+  );
   const scanPath =
     evidence && evidence.available !== false && (!inventory || inventory.has_readable_evidence)
       ? evidence.path
@@ -1225,7 +1244,7 @@ function App() {
     setGeneratedReports(reports);
     setRestored(
       restore
-        ? { path, ...restoredProgress(history, summary?.events ?? 0, !!discovery) }
+        ? { path, ...restoredProgress(history, summary?.events ?? 0, !!discovery, discovery?.path, detectedSystem(discovery?.inventory)) }
         : null,
     );
     setEvidencePath(path);
@@ -1701,9 +1720,10 @@ function App() {
     }
   }
 
-  async function parseDiscovered() {
+  async function parseDiscovered(retry?: ParserJob) {
     if (!activeCase || !inventory || !parserReady) return;
-    const tasks = parserInputs(inventory.artifacts, evidencePath);
+    const task = retry && retryable.get(retry);
+    const tasks = retry ? (task ? [task] : []) : parserTasks;
     if (!tasks.length) {
       setMessage("No supported artifacts are ready to parse.");
       return;
@@ -1721,7 +1741,7 @@ function App() {
         try {
           const result = await executeParser(
             task,
-            batchJobId(batch, tasks.length, index),
+            retry ? retryJobId(retry.job_id) : batchJobId(batch, tasks.length, index),
           );
           if (result.status === "completed") completed += 1;
           else if (result.status === "cancelled") {
@@ -1734,10 +1754,10 @@ function App() {
       }
       if (completed) await refreshOverview(activeCase);
       const suffix = failed.length
-        ? ` ${failed.length} failed; review the audit records.`
+        ? ` ${failed.length} failed. Open Parser jobs to review the errors.`
         : "";
       setMessage(
-        `${completed} parser jobs completed.${suffix}${cancelled ? " Batch cancelled." : ""}`,
+        `${completed} parser ${completed === 1 ? "job" : "jobs"} completed.${suffix}${cancelled ? " Batch cancelled." : ""}`,
       );
     } catch (error) {
       setMessage(String(error));
@@ -1773,9 +1793,19 @@ function App() {
   const excludedReportItems = findings.length + (leadCounts?.total ?? 0) - includedReportItems;
 
   const progress = useMemo(
-    () => parserProgress(jobs, evidencePath),
-    [jobs, evidencePath],
+    () => parserProgress(jobs, evidencePath, parserSystem),
+    [jobs, evidencePath, parserSystem],
   );
+  const retryable = useMemo(() => {
+    const matches = new Map<ParserJob, Artifact>();
+    if (progress.failed.length === 0) return matches;
+    const paths = new Map(parserTasks.map(t => [t.parser + "|" + evidenceKey(t.path), t]));
+    for (const job of progress.failed) {
+      const task = paths.get(job.parser + "|" + evidenceKey(job.input));
+      if (task) matches.set(job, task);
+    }
+    return matches;
+  }, [parserTasks, progress.failed]);
   const running = batchRunning || !!activeJobId || progress.running;
   const activeJob = activeJobId ? jobs.find((job) => job.job_id === activeJobId) : undefined;
   const reviewingSavedEvidence = !!evidence || (!!restored?.validated && restored.path === evidencePath);
@@ -1787,8 +1817,8 @@ function App() {
   }
   const completed = workflowProgress({
     caseOpen: !!activeCase,
-    validated: inventory?.has_readable_evidence === true || reviewingSavedEvidence || !!restored?.parsed,
-    parsed: progress.complete || !!restored?.parsed,
+    validated: inventory?.has_readable_evidence === true || reviewingSavedEvidence,
+    parsed: progress.complete || (restored?.path === evidencePath && restored.parsed),
     relationships: overview?.relationships ?? 0,
     reports: generatedReports,
   });
@@ -2178,7 +2208,9 @@ function App() {
                   {reviewingSavedEvidence ? "Refresh inventory" : "Import and discover"}
                 </button>}
                 {inventory && inventory.artifacts.length > 0 && (
-                  <button disabled={busy || !parserReady} title={parserReady?undefined:"Restore Vamparser in Updates"} onClick={parseDiscovered}>
+                  <button disabled={busy || !parserReady || !parserTasks.length || !scanPath}
+                    title={!parserReady ? "Restore Vamparser in Updates" : !parserTasks.length ? "No matching parsers" : undefined}
+                    onClick={() => void parseDiscovered()}>
                     Parse discovered
                   </button>
                 )}
@@ -2245,7 +2277,7 @@ function App() {
                     <strong>{Object.keys(inventory.detected).length}</strong>
                   </div>
                 </div>
-                <LinuxContext hosts={inventory.linux_context} />
+                {parserSystem !== "Windows" && parserSystem !== "macOS" && <LinuxContext hosts={inventory.linux_context} />}
                 <EvidenceTable key={evidencePath} inventory={inventory} ready={!!parserReady} busy={busy} onParse={runParser} />
               </section>
             )}
@@ -2271,6 +2303,32 @@ function App() {
                 </button>
               )}
             </div>
+            {!running && (progress.failed.length > 0 || progress.excluded.length > 0) && (
+              <div className="job-review" role="status">
+                <strong>
+                  {progress.completed.toLocaleString()} completed
+                  {progress.failed.length > 0 && ` · ${progress.failed.length} failed`}
+                  {progress.excluded.length > 0 && ` · ${progress.excluded.length} not required`}
+                </strong>
+                {progress.failed.map(job => (
+                  <div key={job.job_id}>
+                    <div><b>{job.parser}</b> · {job.message}<code>{readablePath(job.input)}</code></div>
+                    {retryable.has(job) && <button disabled={busy || !parserReady || !scanPath}
+                      title={!scanPath ? "Evidence unavailable" : !parserReady ? "Restore Vamparser in Updates" : "Run only this job"}
+                      onClick={() => void parseDiscovered(job)}><RefreshCw size={13} />Retry</button>}
+                  </div>
+                ))}
+                {progress.excluded.map(job => (
+                  <div key={job.job_id}>
+                    <div>{job.parser} does not apply to this {parserSystem === "Windows" ? "Windows " : ""}evidence.
+                      The original failure is in the history below.<code>{readablePath(job.input)}</code>
+                    </div>
+                  </div>
+                ))}
+                {progress.completed > 0 && progress.completed + progress.excluded.length === progress.expected &&
+                  <p>You can open Connections without repeating the completed jobs.</p>}
+              </div>
+            )}
             {jobs.length === 0 ? (
               <p className="empty-state">
                 No parser jobs have been run for this case.
@@ -2293,8 +2351,8 @@ function App() {
                           : ""}
                       </small>
                     </div>
-                    <code title={readablePath(job.output ?? job.input)}>
-                      {readablePath(job.output ?? job.input)}
+                    <code title={readablePath(job.status === "completed" ? job.output ?? job.input : job.input)}>
+                      {readablePath(job.status === "completed" ? job.output ?? job.input : job.input)}
                     </code>
                   </article>
                 ))}

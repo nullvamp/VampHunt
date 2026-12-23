@@ -475,6 +475,17 @@ pub(crate) fn read_header(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;
     let mut buffer = [0_u8; 512];
     let count = file.read(&mut buffer)?;
+    // A Linux account database can start with a lengthy comment or group.
+    // Read beyond the usual signature only for these four text formats.
+    if count == buffer.len() && path.file_name().is_some_and(|name| {
+        ["passwd", "group", "hostname", "os-release"]
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+    }) {
+        let mut header = buffer.to_vec();
+        file.take(64 * 1024 - count as u64).read_to_end(&mut header)?;
+        return Ok(header);
+    }
     Ok(buffer[..count].to_vec())
 }
 
@@ -1366,6 +1377,50 @@ pub(crate) fn macos_artifact(path: &Path, header: &[u8]) -> Option<&'static str>
     }
 }
 
+// Windows software also ships files named group, passwd and hostname.
+// Match the field checks in Vamparser before offering a Linux system job.
+fn linux_account_line(line: &str, group: bool) -> bool {
+    fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 256
+            && !name.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, ':' | '/'))
+    }
+    let mut fields = line.trim().split(':');
+    let Some(name) = fields.next() else { return false };
+    let id = fields.nth(1); // Skip the password field.
+    if !valid_name(name) || name.starts_with('#') || !id.is_some_and(|s| s.parse::<u32>().is_ok()) {
+        return false;
+    }
+    let Some(next) = fields.next() else { return false };
+    if group {
+        fields.next().is_none() && next.split(',').filter(|s| !s.is_empty()).all(valid_name)
+    } else {
+        next.parse::<u32>().is_ok() && fields.count() == 3
+    }
+}
+
+pub(crate) fn splunk_config(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("etc"))
+        && dir.parent().and_then(Path::file_name).is_some_and(|app| {
+            app.eq_ignore_ascii_case("SplunkUniversalForwarder") || app.eq_ignore_ascii_case("Splunk")
+        })
+}
+
+pub(crate) fn linux_release_id(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some(value) = line.trim_start_matches('\u{feff}').trim().strip_prefix("ID=") else {
+            return false;
+        };
+        let value = value.trim();
+        let id = ['"', '\''].into_iter()
+            .find_map(|q| value.strip_prefix(q)?.strip_suffix(q))
+            .unwrap_or(value);
+        !id.is_empty() && id.len() <= 1024 && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+        })
+    })
+}
+
 fn linux_artifact(path: &Path, name: &str, header: &[u8]) -> Option<&'static str> {
     if header.starts_with(b"LPKSHHRH") {
         return Some("Systemd journal");
@@ -1403,6 +1458,10 @@ fn linux_artifact(path: &Path, name: &str, header: &[u8]) -> Option<&'static str
     let text = String::from_utf8_lossy(header);
     let etc = path.parent().is_some_and(|dir| dir.ends_with("etc"));
     let dir = path.parent()?;
+    // Splunk stores application accounts under its own etc directory.
+    if splunk_config(dir) && matches!(name, "passwd" | "group" | "hostname" | "os-release") {
+        return None;
+    }
     if let Some(kind) = container_artifact(dir, name, gzip) {
         return Some(kind);
     }
@@ -1482,18 +1541,20 @@ fn linux_artifact(path: &Path, name: &str, header: &[u8]) -> Option<&'static str
     match name {
         _ if !gzip && cron_location(dir, name) => Some("Cron schedule"),
         _ if !gzip && unit_location(dir, name, &text) => Some("Systemd unit"),
-        "os-release"
-            if text
-                .lines()
-                .any(|s| s.starts_with("ID=") || s.starts_with("PRETTY_NAME=")) =>
+        "os-release" if linux_release_id(&text) => Some("Linux release"),
+        "hostname" if etc => {
+            let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'));
+            let host = lines.next()?;
+            (host != "-" && host.len() <= 256 && lines.next().is_none()
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+                .then_some("Linux hostname")
+        }
+        "passwd" | "group" if text.trim_start_matches('\u{feff}').lines()
+            .any(|line| linux_account_line(line, name == "group")) =>
         {
-            Some("Linux release")
+            Some(if name == "group" { "Linux groups" } else { "Linux accounts" })
         }
-        "hostname" if etc => Some("Linux hostname"),
-        "passwd" if etc || text.lines().any(|l| l.split(':').count() == 7) => {
-            Some("Linux accounts")
-        }
-        "group" if etc || text.lines().any(|l| l.split(':').count() == 4) => Some("Linux groups"),
         _ if log_name(name, "auth.log")
             || (log_name(name, "secure")
                 && (path.parent().is_some_and(|d| d.ends_with("var/log"))
@@ -1914,8 +1975,13 @@ pub(crate) fn inventory_evidence_blocking(case_path: String) -> Result<EvidenceI
             .then_with(|| left.parser.cmp(&right.parser))
     });
     limit_directory_examples(&mut result, DIRECTORY_SAMPLE_LIMIT);
-    if let Err(e) = crate::linux_context::assess(root, &mut result) {
-        result.save_warning = Some(e)
+    if matches!(
+        result.profile.system,
+        crate::platform::System::Linux | crate::platform::System::Mixed | crate::platform::System::Unknown
+    ) {
+        if let Err(e) = crate::linux_context::assess(root, &mut result) {
+            result.save_warning = Some(e)
+        }
     }
     Ok(result)
 }
@@ -2242,6 +2308,59 @@ mod tests {
             artifact_type(Path::new("fake.evtx"), b"not evtx"),
             Some("Possible Event Log")
         );
+    }
+
+    #[test]
+    fn system_files_need_real_linux_records() {
+        for (name, body) in [
+            ("etc/passwd", "Sample file\n"),
+            ("etc/group", "# group:x:123:name\n"),
+            ("etc/group", "something:x:noid:user"),
+            ("etc/passwd", "name:x:abc:0::/home:/bin/sh"),
+            ("etc/hostname", "This is a comment\n"),
+            ("etc/hostname", "one\ntwo\n"),
+            ("etc/os-release", "PRETTY_NAME=example\n"),
+            ("etc/os-release", "ID=Invalid value\n"),
+        ] {
+            assert_eq!(artifact_type(Path::new(name), body.as_bytes()), None, "{name}");
+        }
+        for (name, body) in [
+            ("etc/passwd", "# accounts\nroot:x:0:0::/root:/bin/bash"),
+            ("group", "users:x:10:a,b"),
+            ("etc/group", "wheel:x:0:"),
+            ("etc/hostname", "host-01\r\n"),
+            ("etc/os-release", "ID=\"debian\"\n"),
+        ] {
+            let kind = artifact_type(Path::new(name), body.as_bytes()).unwrap();
+            assert_eq!(parser_for(kind), "linux-system", "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_software_etc_files_do_not_start_linux_context() {
+        let root = tempfile::tempdir().unwrap();
+        let etc = root.path().join("Volume-03/Program Files/SplunkUniversalForwarder/etc");
+        fs::create_dir_all(&etc).unwrap();
+        fs::write(root.path().join("SYSTEM"), b"regf").unwrap();
+        fs::write(etc.join("group"), b"group:x:100:app\n").unwrap();
+        fs::write(etc.join("passwd"), b"app:x:100:100::/app:/bin/sh").unwrap();
+        fs::write(etc.join("os-release"), b"ID=example").unwrap();
+        fs::write(etc.join("hostname"), b"app-host").unwrap();
+        let inv = inventory_evidence_blocking(root.path().display().to_string()).unwrap();
+        assert_eq!(inv.profile.system, crate::platform::System::Windows);
+        assert!(inv.linux_context.is_empty());
+        assert!(!inv.detected.contains_key("Linux groups"));
+        assert!(!inv.artifacts.iter().any(|a| a.parser == "linux-system"));
+        fs::create_dir_all(root.path().join("Volume-02/etc")).unwrap();
+        fs::write(root.path().join("Volume-02/etc/os-release"), b"ID=debian").unwrap();
+        fs::write(
+            root.path().join("Volume-02/etc/passwd"),
+            format!("#{}\nroot:x:0:0::/root:/bin/bash", "comment".repeat(120)),
+        ).unwrap();
+        let inv = inventory_evidence_blocking(root.path().display().to_string()).unwrap();
+        assert_eq!(inv.profile.system, crate::platform::System::Mixed);
+        assert!(inv.artifacts.iter().any(|a| a.kind == "Linux release"));
+        assert!(inv.artifacts.iter().any(|a| a.kind == "Linux accounts"));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import {
   batchJobId,
   parserProgress,
   restoredProgress,
+  retryJobId,
   workflowProgress,
 } from "../src/workflow.ts";
 
@@ -118,4 +119,65 @@ test("saved events cannot override failed, incomplete or unreadable job history"
     assert.equal(reopened.connections, false);
     assert.equal(reopened.report, false);
   }
+});
+
+test("reopen 494 completed jobs plus a failed Splunk input without rewriting history", () => {
+  const jobs = Array.from({ length: 495 }, (_, i) => ({
+    ...job(batchJobId("e814b4aa-bbf2-4341-8db3-983da033e96a", 495, i)),
+    parser: "registry",
+  }));
+  const bad = jobs[120];
+  bad.status = "failed";
+  bad.input = evidence + "\\Volume-03\\Program Files\\SplunkUniversalForwarder\\etc\\passwd";
+  bad.parser = "linux-system";
+  const restored = "D:/Backup/Investigations/One/EVIDENCE/Collection";
+  for (const system of ["Windows", "Mixed", "Unknown"]) {
+    const progress = parserProgress(jobs, restored, system);
+    assert.equal(progress.complete, true);
+    assert.equal(progress.completed, 494);
+    assert.equal(progress.expected, 495);
+    assert.deepEqual(progress.excluded, [bad]);
+    assert.deepEqual(progress.failed, []);
+    assert.equal(restoredProgress(jobs, 100, true, restored, system).parsed, true);
+  }
+  assert.equal(bad.status, "failed");
+  assert.equal(parserProgress(jobs.slice(1), restored, "Windows").complete, false);
+  assert.equal(restoredProgress(jobs, 100, true, restored + "-2", "Windows").parsed, false);
+  jobs[20].status = "failed";
+  const progress = parserProgress(jobs, restored, "Windows");
+  assert.equal(progress.complete, false);
+  assert.deepEqual(progress.failed, [jobs[20]]);
+  assert.equal(progress.message, "1 failed");
+});
+
+test("an OS mismatch cannot replace missing output, a cancelled job or a real Linux failure", () => {
+  const linux = { ...batch(0, "failed"), parser: "linux-system", input: evidence + "\\etc\\group" };
+  const jobs = [batch(1), linux];
+  assert.equal(parserProgress(jobs, evidence, "Windows").complete, true);
+  for (const os of ["Mixed", "Linux", "Unknown", undefined]) {
+    assert.equal(parserProgress(jobs, evidence, os).complete, false);
+  }
+  for (const status of ["cancelled", "interrupted", "running", "normalization_failed"]) {
+    assert.equal(parserProgress([batch(1), { ...linux, status }], evidence, "Windows").complete, false);
+  }
+  assert.equal(parserProgress([{ ...linux, job_id: batchJobId("a4c1", 1, 0) }], evidence, "Windows").complete, false);
+});
+
+test("retry replaces only the failed slot and keeps the audit records separate", () => {
+  const bad = { ...batch(0, "failed"), parser: "evtx" };
+  const jobs = [batch(1), bad];
+  const again = { ...bad, job_id: retryJobId(bad.job_id) };
+  assert.notEqual(bad.job_id, again.job_id);
+  assert.deepEqual(parserProgress([again, ...jobs], evidence, "Windows").failed, [again]);
+  assert.equal(parserProgress([job("manual"), ...jobs], evidence, "Windows").complete, false);
+  const fixed = { ...again, job_id: retryJobId(again.job_id), status: "completed" };
+  assert.match(fixed.job_id, /^batch-a4c1-b2de-2-0-retry-[a-f0-9]{8}$/);
+  const history = [fixed, again, ...jobs];
+  const result = parserProgress(history, evidence, "Windows");
+  assert.equal(result.complete, true);
+  assert.equal(result.completed, 2);
+  assert.deepEqual(result.failed, []);
+  assert.equal(restoredProgress(history, 80, true, evidence, "Windows").parsed, true);
+  assert.equal(parserProgress([fixed, bad], evidence, "Windows").complete, false);
+  assert.equal(parserProgress([{ ...fixed, input: evidence + "-2" }, ...jobs], evidence, "Windows").complete, false);
 });

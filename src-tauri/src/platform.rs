@@ -109,9 +109,8 @@ impl EvidenceProfile {
                 && String::from_utf8_lossy(bytes).contains("\"__REALTIME_TIMESTAMP\""))
             || (name == "os-release"
                 && (path.ends_with("etc/os-release") || path.ends_with("usr/lib/os-release"))
-                && String::from_utf8_lossy(bytes)
-                    .lines()
-                    .any(|line| line.starts_with("ID=")))
+                && !path.parent().is_some_and(crate::evidence::splunk_config)
+                && crate::evidence::linux_release_id(&String::from_utf8_lossy(bytes)))
         {
             self.linux += 1;
         } else if let Some(kind) = crate::evidence::macos_artifact(path,bytes) {

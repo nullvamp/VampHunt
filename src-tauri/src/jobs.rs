@@ -1093,6 +1093,60 @@ mod tests {
     }
 
     #[test]
+    fn retry_keeps_the_original_job_and_saves_the_success_separately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let case = crate::cases::create_case(
+            tmp.path().display().to_string(),
+            "Retry".into(),
+            "Test".into(),
+        )
+        .unwrap();
+        let root = Path::new(&case.path);
+        let evidence = root.join("EVIDENCE");
+        let file = evidence.join("ConsoleHost_history.txt");
+        fs::write(&file, b"Get-Date\r\nGet-Location\r\n").unwrap();
+        let slot = "batch-b7c5b7a4-a65f-43b9-a892-5f5e10be580f-495-179";
+        let retry = format!("{slot}-retry-1234abcd");
+        let jobs = job_directory(root).unwrap();
+        let prior = ParserJobRecord {
+            job_id: slot.into(),
+            parser: "powershell-history".into(),
+            status: "failed".into(),
+            phase: "failed".into(),
+            input: file.display().to_string(),
+            output: None,
+            started_utc: "2026-01-01T00:00:00+00:00".into(),
+            updated_utc: "2026-01-01T00:00:01+00:00".into(),
+            completed_utc: Some("2026-01-01T00:00:01+00:00".into()),
+            normalized_events: 0,
+            message: "Temporary error".into(),
+        };
+        save_job(&jobs, &prior).unwrap();
+        let original = job_path(&jobs, slot).unwrap();
+        let before = fs::read(&original).unwrap();
+        let parser = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries/vamparser-x86_64-pc-windows-msvc.exe");
+        let result = run_parser_with_id(
+            case.path.clone(),
+            evidence.display().to_string(),
+            prior.input,
+            parser.display().to_string(),
+            prior.parser,
+            retry.clone(),
+        )
+        .unwrap();
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.normalized, 2);
+        let history = list_parser_jobs(case.path).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].job_id, retry);
+        assert_eq!(history[0].status, "completed");
+        assert_eq!(history[1].job_id, slot);
+        assert_eq!(history[1].status, "failed");
+        assert_eq!(fs::read(original).unwrap(), before);
+    }
+
+    #[test]
     fn canonical_descendant_rejects_an_outside_path() {
         let root = std::env::temp_dir().join(format!("vamphunt-jobs-{}", std::process::id()));
         let evidence = root.join("evidence");
