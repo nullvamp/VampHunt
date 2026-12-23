@@ -2,11 +2,25 @@ mod archive;
 mod background;
 mod cases;
 mod detections;
+mod disk_image;
 mod evidence;
 mod findings;
 mod investigation;
 mod jobs;
 mod leads;
+mod linux_context;
+mod container_evidence;
+#[cfg(test)]
+mod linux_workflow;
+#[cfg(test)]
+mod macos_workflow;
+mod mac_recovery;
+mod mac_startup;
+mod mac_apps;
+mod mac_access;
+mod mac_network;
+mod mac_files;
+mod mac_web;
 mod match_details;
 mod normalize;
 mod parsers;
@@ -17,10 +31,14 @@ mod updates;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if updates::portable::apply_if_requested() {
+    if disk_image::browser::worker_requested()
+        || disk_image::worker_requested()
+        || updates::portable::apply_if_requested()
+    {
         return;
     }
     tauri::Builder::default()
+        .manage(disk_image::browser::Sessions::default())
         .manage(background::EventSearch::default())
         .manage(background::LeadSearch::default())
         .plugin(tauri_plugin_dialog::init())
@@ -36,6 +54,10 @@ pub fn run() {
             evidence::inventory_evidence,
             evidence::restore_evidence,
             evidence::import_evidence,
+            disk_image::cancel_image_import,
+            disk_image::browser::browse_image,
+            disk_image::browser::tools::save_image_file,
+            disk_image::browser::close_image_browser,
             background::create_case,
             background::open_case,
             cases::delete_case,
@@ -80,6 +102,8 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod windows_workflow;
+#[cfg(test)]
 mod workflow_tests {
     use super::*;
     use std::{collections::BTreeMap, env, fs, path::Path};
@@ -101,7 +125,7 @@ mod workflow_tests {
         )
         .unwrap();
         let inventory = evidence::inventory_evidence_blocking(corpus.clone()).unwrap();
-        let directory_parsers = ["evtx", "prefetch", "lnk", "jump-lists", "recycle-bin"];
+        let directory_parsers = ["evtx", "prefetch", "lnk", "jump-lists", "recycle-bin","scheduled-tasks"];
         let mut inputs = BTreeMap::new();
         for artifact in inventory
             .artifacts

@@ -31,6 +31,13 @@ pub(crate) struct EvidenceProfile {
 }
 
 impl EvidenceProfile {
+    pub(crate) fn observe_collected(&mut self, path: &Path, relative: &Path, bytes: &[u8]) {
+        if crate::evidence::wmi_repository(path) && !bytes.is_empty() {
+            self.windows += 1;
+        } else {
+            self.observe(relative, bytes);
+        }
+    }
     pub fn observe(&mut self, path: &Path, bytes: &[u8]) {
         let name = path
             .file_name()
@@ -65,6 +72,9 @@ impl EvidenceProfile {
             ))
             || (extension == "pf" && (sig == Some(b"SCCA") || bytes.starts_with(b"MAM\x04")))
             || (name == "srudb.dat" && sig == Some(&[0xef, 0xcd, 0xab, 0x89]))
+            || crate::evidence::task_header(bytes)
+            || crate::evidence::defender_header(bytes)
+            || crate::evidence::activity_store(&name,bytes).is_some()
         {
             self.windows += 1;
         } else if bytes.starts_with(b"FILE")
@@ -74,6 +84,29 @@ impl EvidenceProfile {
             // NTFS volumes can also be mounted on other operating systems.
             self.mft += 1;
         } else if bytes.starts_with(b"LPKSHHRH")
+            || path.ends_with("etc/ld.so.preload")
+            || (path.ends_with("proc/modules") && String::from_utf8_lossy(bytes).lines()
+                .any(|s|matches!(s.split_whitespace().nth(4),Some("Live"|"Loading"|"Unloading"))))
+            || (path.parent().is_some_and(|d|d.ends_with("etc/modules-load.d")) && name.ends_with(".conf"))
+            || (name=="status" && path.parent().and_then(|p|p.parent()).is_some_and(|p|p.ends_with("proc"))
+                && String::from_utf8_lossy(bytes).lines().any(|s|s.starts_with("PPid:")) && bytes.starts_with(b"Name:"))
+            || (name.starts_with("ufw.log") && String::from_utf8_lossy(bytes).contains("[UFW "))
+            || (matches!(name.as_str(),"tcp"|"tcp6"|"udp"|"udp6") && path.parent().is_some_and(|p|p.ends_with("proc/net"))
+                && String::from_utf8_lossy(bytes).contains("local_address"))
+            || (name.starts_with("dpkg.log") && String::from_utf8_lossy(bytes).lines().any(|s|
+                matches!(s.split_whitespace().nth(2),Some("install"|"remove"|"configure"|"status"|"upgrade"|"purge"|"startup"))))
+            || (name.starts_with("pacman.log") && String::from_utf8_lossy(bytes).contains("[ALPM]"))
+            || (name.starts_with("history.log") && path.parent().is_some_and(|p|p.ends_with("apt"))
+                && String::from_utf8_lossy(bytes).contains("Start-Date:"))
+            || (name.starts_with("audit.log")
+                && String::from_utf8_lossy(bytes).lines().any(|s|
+                    (s.starts_with("type=") || s.starts_with("node=")) && s.contains(" msg=audit(")))
+            || ((name.ends_with(".service") || name.ends_with(".timer"))
+                && path.ancestors().any(|p|p.ends_with("systemd/system")||p.ends_with("systemd/user"))
+                && String::from_utf8_lossy(bytes).lines().any(|s|matches!(s.trim(),"[Unit]"|"[Service]"|"[Timer]")))
+            || (matches!(extension.as_str(),"json"|"jsonl"|"ndjson")
+                && bytes.starts_with(b"{")
+                && String::from_utf8_lossy(bytes).contains("\"__REALTIME_TIMESTAMP\""))
             || (name == "os-release"
                 && (path.ends_with("etc/os-release") || path.ends_with("usr/lib/os-release"))
                 && String::from_utf8_lossy(bytes)
@@ -81,11 +114,13 @@ impl EvidenceProfile {
                     .any(|line| line.starts_with("ID=")))
         {
             self.linux += 1;
-        } else if name == "systemversion.plist"
-            && path.ends_with("System/Library/CoreServices/SystemVersion.plist")
-            && (bytes.starts_with(b"bplist00") || bytes.windows(6).any(|v| v == b"<plist"))
-        {
-            self.macos += 1;
+        } else if let Some(kind) = crate::evidence::macos_artifact(path,bytes) {
+            // Windows profiles can also contain .ssh and shell dotfiles.
+            // Shared names alone must not exclude Windows rules.
+            if !matches!(kind,"Mac SSH authorized keys"|"Mac SSH known hosts"|"Mac shell history"|"Mac shell startup")
+                || path.ancestors().any(|dir|dir.ends_with("var/root") || dir.ends_with("private/etc")) {
+                self.macos += 1;
+            }
         }
 
         // Executables may be downloads or payloads. They can widen coverage,

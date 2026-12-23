@@ -316,7 +316,31 @@ fn count_enabled_yaml(root: &Path) -> usize {
 fn load_correlation_pack(root: &Path) -> Result<CorrelationPack, String> {
     let path = root.join("vamphunt").join("correlations.json");
     let text = fs::read_to_string(path).unwrap_or_else(|_| CORRELATION_PACK.to_owned());
-    serde_json::from_str(&text).map_err(|error| format!("Correlation rules are invalid: {error}"))
+    // EXE-only updates leave the old bundled file in place. Use the new
+    // embedded pack only for an exact match to the previous stock rules.
+    let digest = format!("{:x}", Sha256::digest(text.replace("\r\n","\n").trim().as_bytes()));
+    let text = if matches!(digest.as_str(),
+        "b260efc0947941025d155778355f80d7d8ac8feefa72ef29b390c8c044862cf2" |
+        "2371312f33642d57cc6e8e4e7f257ab2aa156e736cad59915d0c178b0b019547" |
+        "cde29b4f59489122fb8498902cc8e6646c39f4129d2c47cc659c9add7065be32" |
+        "a8fbfee502a2b41bbf028dce8535e97230e0819f6670fcc49965937b688926ea" |
+        "4278f003f7953288d52ef0f3d2c63013380dd9160f47529579bbd879890dc169" |
+        "df1f8f0aed3818b213265463a868a93f13b451ec2ea1334ded78b22076241999" |
+        "df328874aaa179f4e2bca8febf8c238c160a50d6a5a949cc7bbed1828faf64cc" |
+        "3af14007694fb473d6340dd17653a7773e32b74f4f8d1f47e1c904016edb2923" |
+        "17d96e17dbfda84585c62b5cc5a8c24b2414db638a40e6d88dae7b6f2e1f8056" |
+        "777748f1a21f2ba2efe296c8a47ad2bf07917d78d7ba0571be6e9bbcfc46dbac" |
+        "3b45df117c3933c6be25278341ee2dce4cf4a5021915c6cdd8d6630be3982538" |
+        "5de527259aed9165fd4633eacfb5e2c302259fece43ffed0a94e2f1994653fac" |
+        "827a1155e48c2d73a276a211b06f23fe200138dcf4b81f755e985e8476934a78" |
+        "1f9cae070b8daca913e948bd1e4405b3341b7c50602f94af7e6f5a5b574d3b8b" |
+        "efb06d59c46cd5a576b158c83a5130c6b70d469b5e5192e1adafdb9282b0eba4" |
+        "accea82082322a6c5457b1deab581b08c3c3e58ffd9721ed076c572f22689b3c") {
+        CORRELATION_PACK
+    } else {
+        &text
+    };
+    serde_json::from_str(text).map_err(|error| format!("Correlation rules are invalid: {error}"))
 }
 
 pub fn open_rule_directory(app: tauri::AppHandle) -> Result<(), String> {
@@ -518,6 +542,18 @@ fn insert_lead(
             |row| row.get::<_, i64>(0),
         )
         .map_err(|error| error.to_string())?;
+    // A later audit rotation can confirm or invalidate a previously unique match.
+    // Keep the journal records and the lead ID when the analyst reruns the rules.
+    if inserted==0 && engine=="VampHunt" && matches!(rule_id,"VH-MAC-003"|"VH-MAC-004") {
+        db.execute("UPDATE detection_leads SET raw=?1 WHERE id=?2",params![raw,lead_id]).map_err(|e|e.to_string())?;
+        db.execute("DELETE FROM detection_lead_events WHERE lead_id=?1 AND event_id IN
+            (SELECT id FROM events WHERE id IN (SELECT event_id FROM detection_lead_events WHERE lead_id=?1)
+            AND parser IN ('macos-logins','macos-unified'))",[lead_id]).map_err(|e|e.to_string())?;
+    }
+    if inserted==0 && engine=="VampHunt" && matches!(rule_id,"VH-MAC-005"|"VH-MAC-006"|"VH-MAC-007"|"VH-MAC-008"|"VH-MAC-009"|"VH-MAC-010"|"VH-MAC-011"|"VH-MAC-012"|"VH-MAC-013"|"VH-MAC-014"|"VH-MAC-015"|"VH-MAC-016"|"VH-MAC-017"|"VH-MAC-018"|"VH-MAC-019"|"VH-MAC-020"|"VH-MAC-021") {
+        db.execute("UPDATE detection_leads SET raw=?1 WHERE id=?2",params![raw,lead_id]).map_err(|e|e.to_string())?;
+        db.execute("DELETE FROM detection_lead_events WHERE lead_id=?1",[lead_id]).map_err(|e|e.to_string())?;
+    }
     for event_id in event_ids {
         db.execute(
             "INSERT OR IGNORE INTO detection_lead_events(lead_id,event_id) VALUES(?1,?2)",
@@ -604,9 +640,10 @@ fn scan_inputs(target: &Path) -> ScanInputs {
                 .ok()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(entry.file_name()));
+            if crate::disk_image::free_chunk(relative) { return inputs; }
             let p = &mut inputs.profile;
             let before = (p.evtx, p.evt, p.mft);
-            p.observe(relative, &header);
+            p.observe_collected(path,relative, &header);
             if p.evtx != before.0 {
                 // Hayabusa compares extensions case-sensitively.
                 if let Some(ext) = path.extension().and_then(|e| e.to_str()).filter(|s| {
@@ -680,7 +717,7 @@ pub(crate) fn path_context(command: &mut Command, dir: &str, name: &str) {
 
 // Two Signature Base documents rely on file context. Preserve their generic
 // branches during the full scan, then evaluate the path branches on candidates.
-fn context_kind(path: &Path) -> Option<&'static str> {
+pub(crate) fn context_kind(path: &Path) -> Option<&'static str> {
     let dir = path.parent()?;
     let name = path.file_name()?.to_str()?;
     if (name.starts_with("bash.log") || name.starts_with("sh.log")) && dir.ends_with("var/log") {
@@ -703,7 +740,8 @@ fn run_yara_scan_at_root(
     inputs: &ScanInputs,
     all_yara: bool,
     folders: &mut folders::Folders,
-) -> Result<(usize, yara_scope::Selection), String> {
+    include_disk:bool,
+) -> Result<(usize, yara_scope::Selection,usize), String> {
     let profile = &inputs.profile;
     let paths = case_paths(case_path)?;
     let target = validate_target(&paths, evidence_path)?;
@@ -735,7 +773,7 @@ fn run_yara_scan_at_root(
         .entries
         .iter()
         .any(|f| f.path_context && f.yara.is_some());
-    let scan = |extra: &[String]| {
+    let scan = |extra: &[String], target:&Path, compiled:Option<&Path>| {
         let mut command = engine_command(&engine);
         command.args([
             "scan",
@@ -762,10 +800,18 @@ fn run_yara_scan_at_root(
         if target.is_dir() {
             command.arg("--recursive");
         }
+        if let Some(bundle)=compiled {
+            // YARA-X interprets the colon in a verbatim Windows path as a
+            // namespace separator. Pass just the bundle name from its own directory.
+            command
+                .current_dir(bundle.parent().ok_or("Missing compiled rule directory")?)
+                .arg("--compiled-rules")
+                .arg(bundle.file_name().ok_or("Missing compiled rule filename")?);
+        } else {
+            command.arg(scoped.path()).args(extra);
+        }
         command
-            .arg(scoped.path())
-            .args(extra)
-            .arg(&target)
+            .arg(target)
             .output()
             .map_err(|e| format!("Could not start YARA-X: {e}"))
             .and_then(|output| {
@@ -779,7 +825,8 @@ fn run_yara_scan_at_root(
                 }
             })
     };
-    let mut output = match scan(&args) {
+    let mut custom = true;
+    let mut output = match scan(&args,&target,None) {
         Ok(output) => {
             let diagnostics = String::from_utf8_lossy(&output.stderr);
             for folder in &mut folders.entries {
@@ -806,10 +853,43 @@ fn run_yara_scan_at_root(
                     folder.report.warn(format!("Folder scan failed. {e}"));
                 }
             }
-            scan(&[])?
+            custom=false;
+            scan(&[],&target,None)?
         }
         Err(e) => return Err(e),
     };
+    let mut additional=0usize;
+    if include_disk {
+        let image=crate::disk_image::summaries(&paths.root).into_iter().find(|s|s.artifacts_only && paths.evidence.join(&s.directory)==target)
+            .ok_or("Choose the saved compact disk import before scanning the original.")?;
+        // Compile once for the whole source set, including folder namespaces.
+        let workspace = tempfile::tempdir_in(&paths.output).map_err(|e|e.to_string())?;
+        let bundle = workspace.path().join("disk.yarc");
+        let mut compiler = engine_command(&engine);
+        compiler.args(["compile","--ignore-invalid-rules","--disable-warnings","--output"]).arg(&bundle);
+        if contextual && custom {path_context(&mut compiler,"","");}
+        compiler.arg(scoped.path());
+        if custom {compiler.args(&args);}
+        let status=compiler.output().map_err(|e| e.to_string())?;
+        if !status.status.success() {return Err(format!("Could not prepare disk scan rules. {}",String::from_utf8_lossy(&status.stderr)));}
+        let summary=crate::disk_image::scan_remaining(&paths.root,&image,|batch|{
+            let result=scan(&[],batch,Some(&bundle))?;
+            for line in String::from_utf8_lossy(&result.stdout).lines().filter(|s|!s.trim().is_empty()){
+                let mut value:Value=serde_json::from_str(line)?;
+                let hit=Path::new(value["path"].as_str().ok_or("Missing YARA match path")?).canonicalize()?;
+                let rel=hit.strip_prefix(batch.canonicalize()?)?.to_owned();
+                let mut hash=Sha256::new();
+                std::io::copy(&mut fs::File::open(&hit)?,&mut hash)?;
+                value["path"]=json!(format!("{} :: {}",image.directory,rel.display()));
+                value["image_source"]=json!({"image":image.source,"image_sha256":image.sha256,"path":rel,"file_sha256":format!("{:x}",hash.finalize())});
+                output.stdout.push(b'\n');
+                output.stdout.extend(serde_json::to_vec(&value)?);
+            }
+            Ok(())
+        }).map_err(|e|e.to_string())?;
+        if summary.files!=image.deferred_files {return Err(format!("Only {} of {} disk files were available for YARA. Check the original or run a full import.",summary.files,image.deferred_files));}
+        additional=summary.files as usize;
+    }
     for (index, folder) in folders
         .entries
         .iter_mut()
@@ -953,6 +1033,7 @@ fn run_yara_scan_at_root(
                 .unwrap_or_else(|| "Unknown".into());
             let mut raw = rule.clone();
             raw["namespace"] = json!(source);
+            if let Some(image)=value.get("image_source"){raw["image_source"]=image.clone();}
             if stored_id != id {
                 raw["definition"] = json!(stored_id.rsplit_once('=').map(|(_, key)| key));
             }
@@ -974,12 +1055,12 @@ fn run_yara_scan_at_root(
         &paths,
         "yara-x",
         &json!({
-            "engine":"YARA-X", "rule_source":"YARA Forge Core", "target":target,
+            "engine":"YARA-X", "rule_source":"YARA Forge Core", "target":target,"additional_disk_files":additional,
             "profile":profile, "yara":selection, "folders":folders.entries.iter().filter(|f|f.yara.is_some() || !f.report.excluded.is_empty()).map(|f|&f.report).collect::<Vec<_>>(),
             "completed_utc":Utc::now().to_rfc3339(), "new_leads":inserted
         }),
     )?;
-    Ok((inserted, selection))
+    Ok((inserted, selection,additional))
 }
 
 #[tauri::command]
@@ -1002,6 +1083,7 @@ pub async fn run_yara_scan(
             &inputs,
             false,
             &mut folders,
+            false,
         )
         .map(|v| v.0)
     })
@@ -1478,14 +1560,8 @@ fn refresh_vamphunt_rules(db: &Connection, pack: &CorrelationPack) -> Result<(),
     let tx = db
         .unchecked_transaction()
         .map_err(|error| error.to_string())?;
-    tx.execute(
-        "DELETE FROM detection_lead_events WHERE lead_id IN (
-           SELECT id FROM detection_leads WHERE engine='VampHunt' AND instr(rule_id, '#vh-definition=')=0)",
-        [],
-    )
-    .map_err(|error| error.to_string())?;
-    tx.execute("DELETE FROM detection_leads WHERE engine='VampHunt' AND instr(rule_id, '#vh-definition=')=0", [])
-        .map_err(|error| error.to_string())?;
+    // The version records the last scan. Earlier matches and their source
+    // links belong to the investigation, even after the rule pack changes.
     tx.execute(
         "INSERT INTO detection_state(name,value,updated_utc)
          VALUES('vamphunt_rule_pack',?1,?2)
@@ -1496,7 +1572,7 @@ fn refresh_vamphunt_rules(db: &Connection, pack: &CorrelationPack) -> Result<(),
     tx.commit().map_err(|error| error.to_string())
 }
 
-fn run_correlation_scan_at_root(root: &Path, case_path: &str) -> Result<usize, String> {
+pub(crate) fn run_correlation_scan_at_root(root: &Path, case_path: &str) -> Result<usize, String> {
     let pack = load_correlation_pack(root)?;
     scan_correlations(case_path, &pack, None)
 }
@@ -1515,6 +1591,14 @@ fn scan_correlations(
         refresh_vamphunt_rules(&db, pack)?;
     }
 
+    if pack.rules.iter().all(|r|r.kind.starts_with("macos_")) {
+        let inserted=artifact_detections::macos(&db,pack)?;
+        write_audit(&paths,"vamphunt-correlations",&json!({
+            "engine":"VampHunt","rule_source":folder.unwrap_or("VampHunt cross-artifact rules"),
+            "completed_utc":Utc::now().to_rfc3339(),"rules":pack.rules.len(),"new_leads":inserted
+        }))?;
+        return Ok(inserted);
+    }
     let single_rules = pack
         .rules
         .iter()
@@ -1539,7 +1623,7 @@ fn scan_correlations(
         .prepare(
             "SELECT id,timestamp_utc,artifact_type,coalesce(path,''),coalesce(process,''),summary,
                 source_database,source_table,source_row_id FROM events
-         WHERE coalesce(path,'')<>'' OR coalesce(process,'')<>''",
+         WHERE artifact_type NOT IN ('macos_fsevents','macos_unified','macos_records','macos_startup','macos_web','macos_apps','macos_access','macos_network','macos_files','browser_context','linux_auth','linux_system','linux_history','linux_cron','linux_unit','linux_audit','linux_journal','linux_journal_containers','linux_packages','linux_files','linux_network','linux_access','linux_sessions','linux_processes','linux_sockets','linux_cgroups','linux_containers','linux_mounts','linux_container_logs','linux_persistence') AND (coalesce(path,'')<>'' OR coalesce(process,'')<>'')",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -1791,6 +1875,7 @@ fn scan_at_root(
     case_path: &str,
     evidence_path: &str,
     all_yara: bool,
+    include_disk:bool,
     stage: impl Fn(&'static str),
 ) -> Result<DetectionRunSummary, String> {
     stage("Identifying operating systems and artifacts");
@@ -1803,14 +1888,17 @@ fn scan_at_root(
     let mut folders = folders::Folders::discover(root);
     folders.prepare(&inputs.profile, all_yara);
     stage("Scanning files with YARA-X");
-    let (yara_new_leads, yara) = run_yara_scan_at_root(
+    if include_disk {stage("Verifying the original disk and scanning additional files with YARA-X");}
+    let (yara_new_leads, yara,additional) = run_yara_scan_at_root(
         root,
         case_path,
         evidence_path,
         &inputs,
         all_yara,
         &mut folders,
+        include_disk,
     )?;
+    if include_disk {layers_run.push(format!("YARA-X checked {additional} additional files on disk"));}
     layers_run.push("YARA-X file scan".into());
     if inputs.unsupported_evtx > 0 {
         skipped.push("Hayabusa skipped logs with unsupported extensions");
@@ -1854,24 +1942,32 @@ fn scan_at_root(
         skipped.push("No event logs or MFT files for Chainsaw");
         0
     };
-    let correlation_new_leads = if matches!(inputs.profile.system, System::Linux | System::MacOS)
-        && inputs.profile.mft == 0
-        && inputs.profile.unreadable == 0
-    {
-        skipped.push("No Windows artifacts for case correlation");
-        0
-    } else if !has_parsed_events(case_path)? {
+    let prefix=match inputs.profile.system{
+        _ if inputs.profile.unreadable!=0||inputs.profile.mft!=0=>None,
+        System::Linux=>Some("linux_"),
+        System::MacOS=>Some("macos_"),
+        _=>None,
+    };
+    let correlation_new_leads = if !has_parsed_events(case_path)? {
         skipped.push("No parsed events for case correlation");
         0
     } else {
         stage("Correlating parsed events with VampHunt");
         layers_run.push("VampHunt case-wide correlation".into());
-        let mut total = run_correlation_scan_at_root(root, case_path)?;
+        let mut total = if let Some(prefix)=prefix {
+            let mut pack=load_correlation_pack(root)?;
+            pack.rules.retain(|r|r.kind.starts_with(prefix));
+            scan_correlations(case_path,&pack,None)?
+        }else{run_correlation_scan_at_root(root,case_path)?};
         for folder in folders
             .entries
             .iter_mut()
             .filter(|f| !f.correlations.is_empty())
         {
+            if let Some(prefix)=prefix{
+                folder.correlations.retain(|r|r.kind.starts_with(prefix));
+                if folder.correlations.is_empty(){continue}
+            }
             let pack = CorrelationPack {
                 version: "local".into(),
                 rules: std::mem::take(&mut folder.correlations),
@@ -1889,7 +1985,7 @@ fn scan_at_root(
         chainsaw_new_leads,
         correlation_new_leads,
         total_new_leads,
-        files_considered: inputs.files,
+        files_considered: inputs.files+additional,
         evtx_files: inputs.profile.evtx as usize,
         profile: inputs.profile,
         yara,
@@ -1912,6 +2008,7 @@ pub async fn run_detection_scan(
     case_path: String,
     evidence_path: String,
     all_yara: Option<bool>,
+    include_disk:Option<bool>,
 ) -> Result<DetectionRunSummary, String> {
     let progress = on_progress.map(|id| id.channel_on::<_, &'static str>(webview));
     tauri::async_runtime::spawn_blocking(move || {
@@ -1922,6 +2019,7 @@ pub async fn run_detection_scan(
             &case_path,
             &evidence_path,
             all_yara.unwrap_or(false),
+            include_disk.unwrap_or(false),
             |name| {
                 if let Some(channel) = &progress {
                     let _ = channel.send(name);
@@ -1968,6 +2066,19 @@ pub fn list_detection_leads(case_path: String) -> Result<Vec<DetectionLead>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_pack_upgrade_keeps_existing_links() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_detection_schema(&db).unwrap();
+        db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY);
+            INSERT INTO events VALUES(1);
+            INSERT INTO detection_state(name,value,updated_utc) VALUES('vamphunt_rule_pack','2026-09-03.6','earlier');").unwrap();
+        let pack: CorrelationPack = serde_json::from_str(CORRELATION_PACK).unwrap();
+        insert_lead(&db,"VampHunt","VH-XART-001","Existing","High","host","VampHunt artifact correlation rules","{}",&[1]).unwrap();
+        refresh_vamphunt_rules(&db,&pack).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM detection_leads l JOIN detection_lead_events d ON l.id=d.lead_id",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
 
     #[test]
     fn legacy_refresh_preserves_current_matches_and_their_links() {
@@ -2088,6 +2199,7 @@ mod tests {
                 &case.to_string_lossy(),
                 &evidence.join(folder).to_string_lossy(),
                 all_yara,
+                false,
                 |_| {},
             )
             .unwrap();
@@ -2291,6 +2403,7 @@ mod tests {
                 &inputs,
                 false,
                 &mut folders::Folders::default(),
+                false,
             )
             .unwrap()
             .0

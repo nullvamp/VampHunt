@@ -1,5 +1,5 @@
 export type Stage = "case" | "evidence" | "jobs" | "connections" | "report";
-export type View = Stage | "explorer" | "detections";
+export type View = Stage | "explorer" | "detections" | "image";
 
 type Job = {
   job_id: string;

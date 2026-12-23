@@ -34,7 +34,7 @@ $zip = Join-Path $dest "VampHunt-v$version-windows-x64.zip"
 $files = @('vamphunt.exe','vamparser.exe','rules/manifest.json','rules/vamphunt/correlations.json',
     'rules/active/yara-core','rules/active/yara-x','rules/active/sigma-core','rules/active/hayabusa-engine',
     'rules/active/hayabusa-rules','rules/active/chainsaw-engine','rules/active/chainsaw-rules')
-& tar.exe -a -cf $zip -C $bin @files
+& tar.exe -a -cf $zip -C $bin @files -C (Join-Path $repo 'docs') SOOTMARK-LICENSE.txt JOURNAL-LICENSES.txt SLEUTHKIT-LICENSES.txt DISK-IMAGE-LICENSES.txt
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
 Get-FileHash -LiteralPath $exe,"$exe.sig",$zip | ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
     Set-Content -LiteralPath (Join-Path $dest 'SHA256SUMS.txt') -Encoding Ascii

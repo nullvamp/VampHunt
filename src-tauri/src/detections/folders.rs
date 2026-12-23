@@ -438,7 +438,9 @@ mod tests {
         assert!(f.sigma.as_ref().unwrap().is_dir());
         assert!(f.chainsaw.as_ref().unwrap().is_dir());
         assert_eq!(f.report.issue_count, 1, "{:?}", f.report.issues);
-        assert_eq!(f.correlations.len(), 29);
+        let bundled: CorrelationPack = serde_json::from_str(CORRELATION_PACK).unwrap();
+        assert_eq!(f.correlations.len(), bundled.rules.len());
+        assert!(f.correlations.iter().any(|r|r.kind=="psreadline_command"));
         assert_eq!(f.correlations[0].folder.as_deref(), Some("Example"));
     }
 
@@ -540,6 +542,7 @@ mod tests {
             &case.to_string_lossy(),
             &ev.to_string_lossy(),
             false,
+            false,
             |_| {},
         )
         .unwrap();
@@ -595,7 +598,7 @@ mod tests {
         .unwrap();
         let path = case.display().to_string();
         let run =
-            |all| scan_at_root(&root, &path, &evidence.display().to_string(), all, |_| {}).unwrap();
+            |all| scan_at_root(&root, &path, &evidence.display().to_string(), all, false, |_| {}).unwrap();
         let initial = run(false);
         assert_eq!(initial.total_new_leads, 2);
         assert_eq!(

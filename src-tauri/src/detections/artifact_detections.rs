@@ -11,6 +11,9 @@ use std::{
 };
 use walkdir::WalkDir;
 
+mod linux;
+mod mac;
+pub(super) use mac::macos;
 const MAX_LEADS_PER_RULE: usize = 500;
 
 #[derive(Clone)]
@@ -47,7 +50,13 @@ struct UsnRecord {
     file_name: String,
     timestamp: String,
     reason: String,
-    volume: String,
+    path: Option<String>,
+}
+
+impl UsnRecord {
+    fn location(&self) -> &str {
+        self.path.as_deref().unwrap_or(&self.file_name)
+    }
 }
 
 fn table_exists(db: &Connection, name: &str) -> bool {
@@ -104,7 +113,9 @@ fn insert_source_lead(
         &rule.title,
         &rule.severity,
         target,
-        rule.folder.as_deref().unwrap_or("VampHunt artifact correlation rules"),
+        rule.folder
+            .as_deref()
+            .unwrap_or("VampHunt artifact correlation rules"),
         &json!({
             "description": rule.description,
             "evidence": evidence,
@@ -345,9 +356,10 @@ fn scan_registry(
         let value_lower = value_name.to_ascii_lowercase();
         let data_lower = data.to_ascii_lowercase();
         let record_source = source(source_path, "registry_values", rowid);
-        let evidence = json!({
+        let mut evidence = json!({
             "hive":hive, "key":key, "value_name":value_name, "value_data":data
         });
+        let mut sources = vec![record_source];
         let mut matched = Vec::<&CorrelationRule>::new();
 
         if let Some(rule) = rule(pack, "registry_run_command") {
@@ -401,6 +413,19 @@ fn scan_registry(
                 && user_writable(pack, &data_lower)
                 && contains_executable_reference(pack, &data_lower)
             {
+                if table_exists(source_db, "registry_services") {
+                    if let Some((id,details))=source_db.query_row(
+                        "SELECT rowid,json_object('service_name',service_name,'display_name',display_name,
+                            'start_mode',start_mode,'account',account,'binary_path',binary_path,
+                            'service_dll',service_dll,'current_control_set',current_set,'key_written_utc',key_written_utc)
+                            FROM registry_services WHERE hive=?1 AND key_path=?2",
+                        params![hive,key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))
+                    ).optional().map_err(|e|e.to_string())? {
+                        let fields:serde_json::Map<String,Value>=serde_json::from_str(&details).map_err(|e|e.to_string())?;
+                        evidence.as_object_mut().unwrap().extend(fields);
+                        sources.push(source(source_path,"registry_services",id));
+                    }
+                }
                 matched.push(rule);
             }
         }
@@ -431,7 +456,7 @@ fn scan_registry(
                 rule,
                 &format!("{hive}\\{key}\\{value_name} | {data}"),
                 evidence.clone(),
-                std::slice::from_ref(&record_source),
+                &sources,
                 &[],
             )?;
         }
@@ -523,19 +548,34 @@ fn scan_mft(
     if !table_exists(source_db, "mft_records") {
         return Ok(0);
     }
+    let modern = table_exists(source_db, "mft_source");
+    let path = if modern {
+        "coalesce(record.reconstructed_path,record.file_name)"
+    } else {
+        "record.file_name"
+    };
+    let stream_join = if modern {
+        "AND data.volume_letter=record.volume_letter"
+    } else {
+        ""
+    };
+    let name_join = if modern {
+        "AND names.volume_letter=record.volume_letter AND names.is_primary=1"
+    } else {
+        ""
+    };
     let mut inserted = 0;
     if let Some(rule) = rule(pack, "mft_named_data_stream") {
         if table_exists(source_db, "mft_data_attributes") {
             let mut statement = source_db
                 .prepare(
-                    "SELECT record.rowid,record.record_number,record.volume_letter,record.file_name,
+                    &format!("SELECT record.rowid,record.record_number,record.volume_letter,{path},
                             group_concat(DISTINCT data.attribute_name)
                      FROM mft_records record
-                     JOIN mft_data_attributes data ON data.record_number=record.record_number
-                     WHERE record.ads_count>1 AND coalesce(data.attribute_name,'')<>''
+                     JOIN mft_data_attributes data ON data.record_number=record.record_number {stream_join}
+                     WHERE record.ads_count>0 AND coalesce(data.attribute_name,'')<>''
                        AND lower(data.attribute_name)<>'zone.identifier'
-                     GROUP BY record.rowid,record.record_number,record.volume_letter,record.file_name
-                     LIMIT 500",
+                     GROUP BY record.rowid"),
                 )
                 .map_err(|error| error.to_string())?;
             let rows = statement
@@ -553,7 +593,10 @@ fn scan_mft(
             for row in rows {
                 let (rowid, record_number, volume, file_name, streams) =
                     row.map_err(|error| error.to_string())?;
-                if count >= MAX_LEADS_PER_RULE || !executable_extension(pack, &file_name) {
+                if count >= MAX_LEADS_PER_RULE {
+                    break;
+                }
+                if !executable_extension(pack, &file_name) {
                     continue;
                 }
                 count += 1;
@@ -561,8 +604,8 @@ fn scan_mft(
                 inserted += insert_source_lead(
                     case_db,
                     rule,
-                    &format!("{volume}\\{file_name} | streams: {streams}"),
-                    json!({"record_number":record_number,"file_name":file_name,"streams":streams}),
+                    &format!("{file_name} | streams: {streams}"),
+                    json!({"record_number":record_number,"volume":volume,"file_name":file_name,"streams":streams}),
                     std::slice::from_ref(&record_source),
                     &[],
                 )?;
@@ -573,12 +616,11 @@ fn scan_mft(
         if table_exists(source_db, "mft_file_names") {
             let mut statement = source_db
                 .prepare(
-                    "SELECT record.rowid,record.record_number,record.volume_letter,record.file_name,
+                    &format!("SELECT record.rowid,record.record_number,record.volume_letter,{path},
                             record.created_time,names.created,cast(names.namespace as text)
                      FROM mft_records record
-                     JOIN mft_file_names names ON names.record_number=record.record_number
-                     WHERE record.created_time<>'' AND names.created<>''
-                     LIMIT 250000",
+                     JOIN mft_file_names names ON names.record_number=record.record_number {name_join}
+                     WHERE record.created_time<>'' AND names.created<>'' AND names.created<>record.created_time"),
                 )
                 .map_err(|error| error.to_string())?;
             let rows = statement
@@ -606,7 +648,10 @@ fn scan_mft(
                     file_name_created,
                     namespace,
                 ) = row.map_err(|error| error.to_string())?;
-                if count >= MAX_LEADS_PER_RULE || !executable_extension(pack, &file_name) {
+                if count >= MAX_LEADS_PER_RULE {
+                    break;
+                }
+                if !executable_extension(pack, &file_name) {
                     continue;
                 }
                 let (Some(standard_time), Some(file_name_time)) = (
@@ -627,10 +672,10 @@ fn scan_mft(
                     case_db,
                     rule,
                     &format!(
-                        "{volume}\\{file_name} | standard creation precedes file-name creation by {difference} minutes"
+                        "{file_name} | standard creation precedes file-name creation by {difference} minutes"
                     ),
                     json!({
-                        "record_number":record_number,"file_name":file_name,"namespace":namespace,
+                        "record_number":record_number,"volume":volume,"file_name":file_name,"namespace":namespace,
                         "standard_information_created":standard_created,
                         "file_name_created":file_name_created,"difference_minutes":difference
                     }),
@@ -654,15 +699,22 @@ fn scan_usn(
     if !table_exists(source_db, "journal_events") {
         return Ok(0);
     }
+    let (path, join) = if table_exists(source_db, "journal_paths") {
+        (
+            "p.reconstructed_path",
+            "LEFT JOIN journal_paths p USING(volume_letter,usn)",
+        )
+    } else {
+        ("NULL", "")
+    };
     let mut statement = source_db
         .prepare(
-            "SELECT rowid,cast(frn as text),filename,coalesce(timestamp,''),coalesce(reason,''),
-                    coalesce(volume_letter,'')
-             FROM journal_events
+            &format!("SELECT j.rowid,cast(frn as text),filename,coalesce(timestamp,''),coalesce(reason,''),{path}
+             FROM journal_events j {join}
              WHERE lower(reason) LIKE '%file_create%'
                 OR lower(reason) LIKE '%file_delete%'
                 OR lower(reason) LIKE '%rename_%'
-             ORDER BY timestamp,rowid",
+             ORDER BY timestamp,j.rowid"),
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -673,7 +725,7 @@ fn scan_usn(
                 file_name: row.get(2)?,
                 timestamp: row.get(3)?,
                 reason: row.get(4)?,
-                volume: row.get(5)?,
+                path: row.get(5)?,
             })
         })
         .map_err(|error| error.to_string())?
@@ -713,7 +765,7 @@ fn scan_usn(
             let Some(created) = created else {
                 continue;
             };
-            if any_marker(&created.file_name, &rule.allowed_path_markers) {
+            if any_marker(created.location(), &rule.allowed_path_markers) {
                 continue;
             }
             let Some(created_time) = source_time(&created.timestamp) else {
@@ -744,11 +796,13 @@ fn scan_usn(
                 case_db,
                 rule,
                 &format!(
-                    "{} {} | created {} | deleted {}",
-                    created.volume, created.file_name, created.timestamp, deleted.timestamp
+                    "{} | created {} | deleted {}",
+                    created.location(),
+                    created.timestamp,
+                    deleted.timestamp
                 ),
                 json!({
-                    "frn":frn,"file_name":created.file_name,"created":created.timestamp,
+                    "frn":frn,"file_name":created.file_name,"created":created.timestamp,"path":created.path,
                     "deleted":deleted.timestamp,"create_reason":created.reason,"delete_reason":deleted.reason
                 }),
                 &sources,
@@ -779,11 +833,8 @@ fn scan_usn(
             inserted += insert_source_lead(
                 case_db,
                 rule,
-                &format!(
-                    "{}\\{} | {}",
-                    record.volume, record.file_name, record.timestamp
-                ),
-                json!({"frn":record.frn,"file_name":record.file_name,"timestamp":record.timestamp,"reason":record.reason}),
+                &format!("{} | {}", record.location(), record.timestamp),
+                json!({"frn":record.frn,"file_name":record.file_name,"path":record.path,"timestamp":record.timestamp,"reason":record.reason}),
                 std::slice::from_ref(&record.source),
                 &[],
             )?;
@@ -805,11 +856,8 @@ fn scan_usn(
             inserted += insert_source_lead(
                 case_db,
                 rule,
-                &format!(
-                    "{} {} | {}",
-                    record.volume, record.file_name, record.timestamp
-                ),
-                json!({"frn":record.frn,"file_name":record.file_name,"timestamp":record.timestamp,"reason":record.reason}),
+                &format!("{} | {}", record.location(), record.timestamp),
+                json!({"frn":record.frn,"file_name":record.file_name,"path":record.path,"timestamp":record.timestamp,"reason":record.reason}),
                 std::slice::from_ref(&record.source),
                 &[],
             )?;
@@ -876,7 +924,7 @@ fn scan_usn(
         for ((_, new_extension), pairs) in buckets {
             let distinct = pairs
                 .iter()
-                .map(|(old, _)| old.file_name.to_ascii_lowercase())
+                .map(|(old, _)| old.location().to_ascii_lowercase())
                 .collect::<HashSet<_>>();
             if distinct.len() < rule.minimum_count.max(1) {
                 continue;
@@ -953,6 +1001,118 @@ fn suspicious_execution(
     suspicious.contains(&trace.name) || user_writable(pack, &trace.candidate)
 }
 
+// Only retain remote sessions. Privilege events can be written just before
+// the logon. Two indexed passes avoid loading all 4672 payloads into memory.
+fn remote_privileges(
+    path: &Path,
+    src: &Connection,
+    case: &Connection,
+    pack: &CorrelationPack,
+) -> Result<usize, String> {
+    let Some(rule) = rule(pack, "remote_session_privileges") else {
+        return Ok(0);
+    };
+    let mut query=src.prepare("SELECT rowid,SourceFile,Computer,EventTimestampUTC,EventData
+        FROM evtx_events WHERE EventID=?1 AND Provider='Microsoft-Windows-Security-Auditing' COLLATE NOCASE
+        AND Channel='Security' COLLATE NOCASE AND Computer<>'' AND SourceFile<>'' AND json_valid(EventData)
+        AND (?1<>4624 OR CAST(json_extract(EventData,'$.LogonType') AS TEXT)='10')").map_err(|e|e.to_string())?;
+    let mut sessions = HashMap::<_, Vec<(DateTime<Utc>, i64, Value)>>::new();
+    let mut inserted = 0;
+    let mut seen = HashSet::new();
+    let window = chrono::TimeDelta::minutes(rule.window_minutes.clamp(1, 60));
+    for id in [4624, 4672] {
+        if id == 4672 && sessions.is_empty() {
+            break;
+        }
+        let mut rows = query.query([id]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let text = |i| {
+                row.get::<_, Option<String>>(i)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
+            let Ok(data) = serde_json::from_str::<Value>(&text(4)) else {
+                continue;
+            };
+            let (sid, key) = if id == 4624 {
+                if data["LogonType"] != 10 && data["LogonType"] != "10" {
+                    continue;
+                }
+                (&data["TargetUserSid"], &data["TargetLogonId"])
+            } else {
+                (&data["SubjectUserSid"], &data["SubjectLogonId"])
+            };
+            let (Some(sid), Some(key)) = (sid.as_str(), key.as_str()) else {
+                continue;
+            };
+            if !sid.starts_with("S-1-") || sid == "S-1-0-0" {
+                continue;
+            }
+            let session = match key.strip_prefix("0x").or_else(|| key.strip_prefix("0X")) {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => key.parse::<u64>(),
+            };
+            let Ok(session) = session else { continue };
+            if session == 0 {
+                continue;
+            }
+            let Some(time) = source_time(&text(3)) else {
+                continue;
+            };
+            let computer = text(2);
+            let file = text(1);
+            let context = (
+                file.clone(),
+                computer.to_ascii_lowercase(),
+                sid.to_owned(),
+                session,
+            );
+            let rowid = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
+            if id == 4624 {
+                sessions
+                    .entry(context)
+                    .or_default()
+                    .push((time, rowid, data));
+                continue;
+            }
+            let Some(logons) = sessions.get(&context) else {
+                continue;
+            };
+            let Some((start, first, payload)) = logons
+                .iter()
+                .min_by_key(|(t, _, _)| time.signed_duration_since(*t).abs())
+            else {
+                continue;
+            };
+            if time.signed_duration_since(*start).abs() > window || !seen.insert(*first) {
+                continue;
+            }
+            let events = [
+                source(path, "evtx_events", *first),
+                source(path, "evtx_events", rowid),
+            ];
+            if source_event_ids(case, &events).len() != 2 {
+                continue;
+            }
+            let user = payload["TargetUserName"].as_str().unwrap_or(sid);
+            inserted += insert_source_lead(
+                case,
+                rule,
+                &format!("{computer} | {user} | {sid} | {session:#x} | {start} | {file}"),
+                json!({"computer":computer,"source_file":file,"logon_time":start.to_rfc3339(),"privilege_time":time.to_rfc3339(),
+                    "logon":payload,"privileges":data}),
+                &events,
+                &[],
+            )?;
+            if seen.len() >= MAX_LEADS_PER_RULE {
+                break;
+            }
+        }
+    }
+    Ok(inserted)
+}
+
 fn scan_evtx(
     source_path: &Path,
     source_db: &Connection,
@@ -964,6 +1124,7 @@ fn scan_evtx(
     if !table_exists(source_db, "evtx_events") {
         return Ok(0);
     }
+    let mut inserted = remote_privileges(source_path, source_db, case_db, pack)?;
     let wanted = pack
         .rules
         .iter()
@@ -971,7 +1132,7 @@ fn scan_evtx(
         .flat_map(|rule| rule.event_ids.iter().copied())
         .collect::<HashSet<_>>();
     if wanted.is_empty() {
-        return Ok(0);
+        return Ok(inserted);
     }
     let mut wanted = wanted.into_iter().collect::<Vec<_>>();
     wanted.sort_unstable();
@@ -1003,8 +1164,6 @@ fn scan_evtx(
         .map_err(|error| error.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    let mut inserted = 0;
-
     if let Some(rule) = rule(pack, "evtx_account_privilege_sequence") {
         let creations = records.iter().filter(|record| record.event_id == 4720);
         let additions = records.iter().filter(|record| {
@@ -1087,20 +1246,32 @@ fn scan_evtx(
             if failed.len() < rule.minimum_count.max(1) || count >= MAX_LEADS_PER_RULE {
                 continue;
             }
-            let Some(success) = successes.iter().copied().find(|success| {
-                success.computer.eq_ignore_ascii_case(&computer)
-                    && event_field(success, "TargetUserName")
-                        .map(|value| value.eq_ignore_ascii_case(&user))
-                        .unwrap_or(false)
-                    && event_field(success, "IpAddress")
-                        .map(|value| value.eq_ignore_ascii_case(&ip))
-                        .unwrap_or(false)
-                    && failed.iter().any(|failure| {
-                        minutes_apart(failure, success)
-                            .map(|minutes| minutes >= 0 && minutes <= rule.window_minutes.max(1))
+            let Some((success, failed)) = successes
+                .iter()
+                .copied()
+                .filter(|success| {
+                    success.computer.eq_ignore_ascii_case(&computer)
+                        && event_field(success, "TargetUserName")
+                            .map(|value| value.eq_ignore_ascii_case(&user))
                             .unwrap_or(false)
-                    })
-            }) else {
+                        && event_field(success, "IpAddress")
+                            .map(|value| value.eq_ignore_ascii_case(&ip))
+                            .unwrap_or(false)
+                })
+                .find_map(|success| {
+                    let now = event_time(success)?;
+                    let window = chrono::TimeDelta::minutes(rule.window_minutes.clamp(1, 1440));
+                    let matching = failed
+                        .iter()
+                        .copied()
+                        .filter(|failure| {
+                            event_time(failure)
+                                .is_some_and(|t| t <= now && now.signed_duration_since(t) <= window)
+                        })
+                        .collect::<Vec<_>>();
+                    (matching.len() >= rule.minimum_count.max(1)).then_some((success, matching))
+                })
+            else {
                 continue;
             };
             count += 1;
@@ -1259,6 +1430,33 @@ fn scan_evtx(
     Ok(inserted)
 }
 
+// SRUM often uses a device path where PCA and EVTX use a drive letter.
+// Never join two different directories merely because the file names agree.
+fn same_program(app: &str, candidate: &str) -> bool {
+    fn device_tail(path: &str) -> Option<&str> {
+        let (volume, tail) = path
+            .strip_prefix(r"\device\harddiskvolume")?
+            .split_once('\\')?;
+        (!volume.is_empty() && volume.bytes().all(|v| v.is_ascii_digit())).then_some(tail)
+    }
+    fn drive_tail(path: &str) -> Option<&str> {
+        path.as_bytes()
+            .first()?
+            .is_ascii_alphabetic()
+            .then_some(())?;
+        path.get(1..)?.strip_prefix(r":\")
+    }
+    let left = normalized_path(app);
+    let right = normalized_path(candidate);
+    left == right
+        || device_tail(&left)
+            .zip(drive_tail(&right))
+            .is_some_and(|(a, b)| a == b)
+        || device_tail(&right)
+            .zip(drive_tail(&left))
+            .is_some_and(|(a, b)| a == b)
+}
+
 fn scan_srum(
     source_path: &Path,
     source_db: &Connection,
@@ -1273,40 +1471,69 @@ fn scan_srum(
     if !table_exists(source_db, "srum_records") {
         return Ok(0);
     }
+    // Only retain one launch per distinct path, even on busy Sysmon hosts.
+    let mut launches = HashMap::<String, Vec<(String, i64)>>::new();
+    let mut launch_query=case_db.prepare("SELECT path,min(id) FROM events
+        WHERE (artifact_type='pca_launch' OR (artifact_type='evtx' AND event_type='process_created'))
+        AND path<>'' GROUP BY lower(path)").map_err(|e|e.to_string())?;
+    let rows = launch_query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (path, id) = row.map_err(|e| e.to_string())?;
+        launches
+            .entry(basename(&path))
+            .or_default()
+            .push((path, id));
+    }
+    let corroboration = |app: &str| {
+        let name = basename(app);
+        if name.is_empty() || any_marker(app, &rule.allowed_path_markers) {
+            return None;
+        }
+        let mut possible = launches
+            .get(&name)
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| same_program(app, p));
+        if let Some((path, id)) = possible.next() {
+            if possible.next().is_some() {
+                return None;
+            }
+            if suspicious.contains(&name) || user_writable(pack, path) {
+                return Some((*id, path.clone(), "Recorded program launch".to_owned()));
+            }
+        }
+        let trace = executions.get(&name)?.iter().find(|t| {
+            same_program(app, &t.candidate) && suspicious_execution(pack, suspicious, t)
+        })?;
+        Some((
+            trace.event.id,
+            trace.candidate.clone(),
+            trace.event.summary.clone(),
+        ))
+    };
     let mut statement = source_db
         .prepare(
-            "SELECT rowid,TableName,RecordJSON FROM srum_records
-             WHERE RecordJSON LIKE '%\"AppName\"%' AND RecordJSON LIKE '%\"BytesSent\"%'",
+            "SELECT rowid,RecordJSON FROM srum_records
+             WHERE TableName='{973F5D5C-1D90-4944-BE8E-24B94231A174}' COLLATE NOCASE AND RecordJSON LIKE '%\"AppName\"%'",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|error| error.to_string())?;
     let mut grouped = HashMap::<String, (u64, u64, Vec<SourceRef>, Vec<Value>)>::new();
     for row in rows {
-        let (rowid, table, raw) = row.map_err(|error| error.to_string())?;
+        let (rowid, raw) = row.map_err(|error| error.to_string())?;
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
         let app = value["AppName"].as_str().unwrap_or_default();
-        let name = basename(app);
-        if name.is_empty()
-            || !executions.contains_key(&name)
-            || any_marker(app, &rule.allowed_path_markers)
+        if corroboration(app).is_none()
+            || source_event_id(case_db, &source(source_path, "srum_records", rowid)).is_none()
         {
-            continue;
-        }
-        let trace = executions
-            .get(&name)
-            .and_then(|items| items.first())
-            .expect("execution was checked");
-        if !suspicious_execution(pack, suspicious, trace) {
             continue;
         }
         let sent = value["BytesSent"]
@@ -1326,7 +1553,7 @@ fn scan_srum(
         entry.0 = entry.0.saturating_add(sent);
         entry.1 = entry.1.saturating_add(received);
         if entry.2.len() < 100 {
-            entry.2.push(source(source_path, &table, rowid));
+            entry.2.push(source(source_path, "srum_records", rowid));
         }
         if entry.3.len() < 20 {
             entry.3.push(value);
@@ -1334,8 +1561,7 @@ fn scan_srum(
     }
     let mut inserted = 0;
     for (app, (sent, received, sources, samples)) in grouped.into_iter().take(MAX_LEADS_PER_RULE) {
-        let name = basename(&app);
-        let Some(trace) = executions.get(&name).and_then(|items| items.first()) else {
+        let Some((event_id, program, summary)) = corroboration(&app) else {
             continue;
         };
         inserted += insert_source_lead(
@@ -1344,12 +1570,109 @@ fn scan_srum(
             &format!("{app} | sent {sent} bytes | received {received} bytes"),
             json!({
                 "application":app,"bytes_sent":sent,"bytes_received":received,
-                "execution_artifact":trace.candidate,"execution_summary":trace.event.summary,
+                "execution_artifact":program,"execution_summary":summary,
+                "path_match":if normalized_path(&program)==normalized_path(&app){"Full path"}else{"Directory and filename match. Verify the volume mapping."},
                 "sample_records":samples
             }),
             &sources,
-            &[trace.event.id],
+            &[event_id],
         )?;
+    }
+    Ok(inserted)
+}
+
+fn scan_windows(
+    path: &Path,
+    source_db: &Connection,
+    case_db: &Connection,
+    pack: &CorrelationPack,
+    parser: &str,
+) -> Result<usize, String> {
+    let (kind,table,sql)=match parser {
+        "pca"=>("pca_writable_launch","pca_records",
+            "SELECT rowid,program,source_path||' #'||line,
+             json_object('source_path',source_path,'line',line,'program',program,'last_launch_utc',time_utc)
+             FROM pca_records WHERE kind='pca_launch' AND program<>''"),
+        "wmi"=>("wmi_command_binding","wmi_subscriptions",
+            "SELECT rowid,consumer_ref,namespace||' · '||filter_ref||' · '||source_path,
+             json_object('source_path',source_path,'namespace',namespace,'filter',filter_ref,
+                'consumer',consumer_ref,'consumer_class',consumer_class,'query',query,'action',action,
+                'mapping_version',mapping_version,'instance_time_1_utc',instance_time_1_utc,'instance_time_2_utc',instance_time_2_utc)
+             FROM wmi_subscriptions WHERE kind='binding' AND filter_ref<>'' AND consumer_ref<>'' AND
+                lower(consumer_class) IN ('commandlineeventconsumer','activescripteventconsumer')"),
+        "defender-history"=>("defender_record","defender_history",
+            "SELECT rowid,threat_name,coalesce(resource,'(resource unavailable)')||' | '||detection_id||' | '||source_path||' #'||rowid,
+             json_object('threat_name',threat_name,'resource_kind',resource_kind,'resource',resource,
+                'detection_id',detection_id,'tracking_start_utc',tracking_start_utc,'reported_sha256',reported_sha256,
+                'threat_id',threat_id,'tracking_id',tracking_id,'source_path',source_path)
+             FROM defender_history WHERE threat_name<>''"),
+        "scheduled-tasks"=>("task_writable_action","scheduled_tasks",
+            "SELECT rowid,command,source_path||' #'||action_number,
+             json_object('source_path',source_path,'task',uri,'action',action_number,'command',command,
+                'arguments',arguments,'principal',principal,'run_level',run_level,'triggers',triggers,
+                'enabled',enabled,'hidden',hidden,'registration_date',registration_date)
+             FROM scheduled_tasks WHERE action_type='Exec' AND command<>''"),
+        "powershell-history"=>("psreadline_command","powershell_history",
+            "SELECT rowid,command,source_path||' #'||line_start,
+             json_object('source_path',source_path,'profile',profile,'line_start',line_start,
+                'line_end',line_end,'command',command,'complete',complete)
+             FROM powershell_history"),
+        "browser-history"=>("browser_double_extension","browser_downloads",
+            "SELECT rowid,target_path,source_path||' #'||download_id,
+             json_object('source_path',source_path,'browser',browser,'profile',profile,'download_id',download_id,
+                'target_path',target_path,'url',final_url,'started_utc',started_utc,'ended_utc',ended_utc,
+                'state',state,'received_bytes',received_bytes,'total_bytes',total_bytes)
+             FROM browser_downloads WHERE target_path<>''"),
+        _=>return Ok(0),
+    };
+    let Some(r) = rule(pack, kind) else {
+        return Ok(0);
+    };
+    if !table_exists(source_db, table) {
+        return Ok(0);
+    }
+    let mut stmt = source_db.prepare(sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut inserted = 0;
+    let mut matched = 0;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let value: String = row.get(1).map_err(|e| e.to_string())?;
+        let hit = match kind {
+            "defender_record" | "wmi_command_binding" => true,
+            "task_writable_action" | "pca_writable_launch" => {
+                any_marker(&normalized_path(&value), &r.path_markers)
+            }
+            "psreadline_command" => value
+                .lines()
+                .any(|line| !line.trim_start().starts_with('#') && any_marker(line, &r.markers)),
+            _ => {
+                let name = basename(&value);
+                let mut parts = name.rsplitn(3, '.');
+                matches!((parts.next(),parts.next(),parts.next()),(Some(ext),Some(decoy),Some(stem))
+                    if !stem.is_empty() && r.extensions.iter().any(|e|e.eq_ignore_ascii_case(ext))
+                        && r.decoy_extensions.iter().any(|e|e.eq_ignore_ascii_case(decoy)))
+            }
+        };
+        if !hit {
+            continue;
+        }
+        let reference = source(path, table, row.get(0).map_err(|e| e.to_string())?);
+        if source_event_id(case_db, &reference).is_none() {
+            continue;
+        }
+        let location: String = row.get(2).map_err(|e| e.to_string())?;
+        let raw: String = row.get(3).map_err(|e| e.to_string())?;
+        let evidence = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let label = if parser == "powershell-history" {
+            location
+        } else {
+            format!("{value} | {location}")
+        };
+        inserted += insert_source_lead(case_db, r, &label, evidence, &[reference], &[])?;
+        matched += 1;
+        if matched >= MAX_LEADS_PER_RULE {
+            break;
+        }
     }
     Ok(inserted)
 }
@@ -1363,8 +1686,34 @@ pub(super) fn scan(
     let suspicious = suspicious_names(pack);
     let mut inserted = 0;
     for (parser, path) in processed_databases(case_root)? {
+        if parser.starts_with("macos-") ||
+            (!parser.starts_with("linux-") && pack.rules.iter().all(|r| r.kind.starts_with("linux_")))
+        {
+            continue;
+        }
         let source_db = open_source(&path)?;
         match parser.as_str() {
+            "linux-system" => inserted += linux::system(&path, &source_db, case_db, pack)?,
+            "linux-auth" | "linux-journal" => {
+                let journal = parser == "linux-journal";
+                inserted += linux::auth(&path, &source_db, case_db, pack, journal)?;
+                if journal {
+                    inserted += linux::logs(&path, &source_db, case_db, pack, true)?;
+                }
+            }
+            "linux-access" | "linux-processes" | "linux-persistence" | "linux-container" => {
+                inserted += linux::configuration_and_processes(&path,&source_db,case_db,pack,&parser)?;
+            }
+            "linux-packages" | "linux-network" | "linux-files" => {
+                inserted += linux::observations(&path, &source_db, case_db, pack, &parser)?
+            }
+            "linux-audit" => inserted += linux::logs(&path, &source_db, case_db, pack, false)?,
+            "linux-history" | "linux-cron" | "linux-unit" => {
+                inserted += linux::activity(&path, &source_db, case_db, pack, &parser)?
+            }
+            "browser-history" if !table_exists(&source_db,"browser_downloads")=>continue,
+            "scheduled-tasks" | "powershell-history" | "browser-history" | "defender-history"
+            | "wmi" | "pca" => inserted += scan_windows(&path, &source_db, case_db, pack, &parser)?,
             "registry" => inserted += scan_registry(&path, &source_db, case_db, pack)?,
             "lnk" => inserted += scan_links(&path, &source_db, case_db, pack)?,
             "mft" => inserted += scan_mft(&path, &source_db, case_db, pack)?,
@@ -1380,6 +1729,8 @@ pub(super) fn scan(
             _ => {}
         }
     }
+    inserted += linux::login_series(case_db,pack)?;
+    inserted += macos(case_db,pack)?;
     Ok(inserted)
 }
 
@@ -1499,7 +1850,7 @@ mod tests {
         )
         .unwrap();
         mft.execute(
-            "INSERT INTO mft_records VALUES(42,'C:','payload.exe',2,'2026-09-03 10:00:00 UTC')",
+            "INSERT INTO mft_records VALUES(42,'C:','payload.exe',1,'2026-09-03 10:00:00 UTC')",
             [],
         )
         .unwrap();
@@ -1565,12 +1916,12 @@ mod tests {
         evtx.execute_batch(
             "CREATE TABLE evtx_events(
                EventID INTEGER,Provider TEXT,Channel TEXT,Computer TEXT,EventTimestampUTC TEXT,
-               EventData TEXT,RawJSON TEXT);",
+               EventData TEXT,RawJSON TEXT,SourceFile TEXT);",
         )
         .unwrap();
         let insert_record = |event_id: i64, provider: &str, timestamp: &str, data: Value| {
             evtx.execute(
-                "INSERT INTO evtx_events VALUES(?1,?2,'Security','WS-01',?3,?4,'{}')",
+                "INSERT INTO evtx_events VALUES(?1,?2,'Security','WS-01',?3,?4,'{}','Security.evtx')",
                 params![event_id, provider, timestamp, data.to_string()],
             )
             .unwrap();

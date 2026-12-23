@@ -69,6 +69,8 @@ pub struct InvestigationOverview {
 }
 #[derive(Serialize)]
 pub struct SourceRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<crate::mac_recovery::Review>,
     event_id: i64,
     database: String,
     pub(crate) table: String,
@@ -123,7 +125,7 @@ pub fn timeline_events(
     let db = database(&case_path)?;
     let pattern = format!("%{}%", search);
     let max = limit.clamp(1, 2000) as i64;
-    let mut stmt=db.prepare("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 ORDER BY timestamp_utc DESC,id DESC LIMIT ?3").map_err(|e|e.to_string())?;
+    let mut stmt=db.prepare("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 OR event_type LIKE ?2 OR artifact_type LIKE ?2 ORDER BY timestamp_utc DESC,id DESC LIMIT ?3").map_err(|e|e.to_string())?;
     let result = stmt
         .query_map(params![search, pattern, max], |r| {
             Ok(TimelineEvent {
@@ -162,9 +164,9 @@ pub fn explore_events(
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<String>::new();
     if !filter.search.trim().is_empty() {
-        clauses.push("(summary LIKE ? OR coalesce(host,'') LIKE ? OR coalesce(user,'') LIKE ? OR coalesce(path,'') LIKE ? OR coalesce(process,'') LIKE ?)".into());
+        clauses.push("(summary LIKE ? OR coalesce(host,'') LIKE ? OR coalesce(user,'') LIKE ? OR coalesce(path,'') LIKE ? OR coalesce(process,'') LIKE ? OR event_type LIKE ? OR artifact_type LIKE ?)".into());
         let value = format!("%{}%", filter.search.trim());
-        values.extend(std::iter::repeat_n(value, 5));
+        values.extend(std::iter::repeat_n(value, 7));
     }
     for (column, selected) in [
         ("artifact_type", filter.artifact_type),
@@ -299,13 +301,62 @@ fn allowed_source_table(table: &str) -> bool {
     matches!(
         table,
         "evtx_events"
+            | "macos_records"
+            | "macos_activity"
+            | "macos_startup"
+            | "macos_files"
+            | "macos_network"
+            | "macos_access"
+            | "macos_apps"
+            | "macos_web"
+            | "linux_auth"
+            | "linux_audit"
+            | "linux_journal"
+            | "linux_journal_containers"
+            | "linux_packages"
+            | "linux_network"
+            | "linux_access"
+            | "linux_sessions"
+            | "linux_processes"
+            | "linux_sockets"
+            | "linux_cgroups"
+            | "linux_container_logs"
+            | "linux_containers"
+            | "linux_mounts"
+            | "linux_persistence"
+            | "linux_files"
+            | "linux_system"
+            | "linux_activity"
+            | "scheduled_tasks"
+            | "powershell_history"
+            | "browser_context"
+            | "browser_visits"
+            | "browser_downloads"
+            | "registry_activity"
+            | "registry_history"
+            | "registry_services"
+            | "registry_usb"
+            | "registry_networks"
+            | "registry_signatures"
+            | "browser_items"
+            | "wmi_subscriptions"
+            | "ntfs_log_records"
+            | "defender_history"
+            | "journal_extents"
             | "prefetch_data"
             | "mft_records"
+            | "mft_file_names"
+            | "mft_data_attributes"
             | "journal_events"
             | "registry_values"
             | "amcache_inventory"
             | "shimcache_entries"
             | "srum_records"
+            | "search_items"
+            | "search_gathered"
+            | "timeline_activity"
+            | "pca_records"
+            | "wer_reports"
             | "recycle_bin_entries"
             | "LNK_Files"
             | "Automatic_JumpLists"
@@ -337,7 +388,29 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
     })?;
     let db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
-    let sql = format!("SELECT * FROM \"{table}\" WHERE rowid=?1");
+    let sql = match table.as_str(){
+        "macos_activity" if db.prepare("SELECT activity_row FROM macos_access").is_ok() =>
+            "SELECT a.*,j.job_label,j.domain,j.domain_uid,j.child_pid,j.launch_state,j.child_name,j.launch_reason,
+             s.security_type,s.security_path,s.security_status,s.security_code,
+             x.kind AS access_kind,x.account,x.target_user,x.peer,x.port,x.method,x.fingerprint,x.program,x.terminal,x.setting
+             FROM macos_activity a LEFT JOIN macos_launchd j ON j.activity_row=a.rowid
+             LEFT JOIN macos_security_log s ON s.activity_row=a.rowid LEFT JOIN macos_access x ON x.activity_row=a.rowid WHERE a.rowid=?1".to_owned(),
+        "macos_activity" if db.prepare("SELECT activity_row FROM macos_security_log").is_ok() =>
+            "SELECT a.*,j.job_label,j.domain,j.domain_uid,j.child_pid,j.launch_state,j.child_name,j.launch_reason,
+             s.security_type,s.security_path,s.security_status,s.security_code FROM macos_activity a
+             LEFT JOIN macos_launchd j ON j.activity_row=a.rowid LEFT JOIN macos_security_log s ON s.activity_row=a.rowid WHERE a.rowid=?1".to_owned(),
+        "macos_activity" if db.prepare("SELECT activity_row FROM macos_launchd").is_ok() =>
+            "SELECT a.*,j.job_label,j.domain,j.domain_uid,j.child_pid,j.launch_state,j.child_name,j.launch_reason
+             FROM macos_activity a LEFT JOIN macos_launchd j ON j.activity_row=a.rowid WHERE a.rowid=?1".to_owned(),
+        "mft_records" if db.prepare("SELECT is_primary FROM mft_file_names").is_ok() =>
+            "SELECT r.*,n.parent_record,n.parent_sequence,n.namespace,n.created AS filename_created,n.modified AS filename_modified,
+                 n.accessed AS filename_accessed,n.mft_modified AS filename_mft_modified,
+                 (SELECT group_concat(attribute_name,', ') FROM mft_data_attributes d WHERE d.record_number=r.record_number AND d.volume_letter=r.volume_letter AND attribute_name<>'') AS named_streams
+             FROM mft_records r LEFT JOIN mft_file_names n ON r.record_number=n.record_number AND r.volume_letter=n.volume_letter AND n.is_primary=1 WHERE r.rowid=?1".to_owned(),
+        "journal_events" if db.prepare("SELECT path_status FROM journal_paths").is_ok() =>
+            "SELECT j.*,p.reconstructed_path,p.path_status,s.mft_path FROM journal_events j LEFT JOIN journal_paths p USING(volume_letter,usn) LEFT JOIN journal_source s ON 1 WHERE j.rowid=?1".to_owned(),
+        _=>format!("SELECT * FROM \"{table}\" WHERE rowid=?1"),
+    };
     let mut stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
     let names = stmt
         .column_names()
@@ -360,7 +433,89 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
             Ok(values)
         })
         .map_err(|e| format!("Could not read the original source row: {e}"))?;
+    let mut fields = fields;
+    if table == "linux_journal"
+        && db
+            .prepare("SELECT entry_no FROM linux_journal_containers")
+            .is_ok()
+    {
+        let mut query=db.prepare("SELECT container_id,container_name,image FROM linux_journal_containers WHERE entry_no=?1").map_err(|e|e.to_string())?;
+        if let Some(row) = query
+            .query([rowid])
+            .map_err(|e| e.to_string())?
+            .next()
+            .map_err(|e| e.to_string())?
+        {
+            for (i, key) in ["container_id", "container_name", "image"]
+                .iter()
+                .enumerate()
+            {
+                if let Ok(value) = row.get::<_, String>(i) {
+                    fields.insert((*key).into(), value.into());
+                }
+            }
+        };
+    }
+    if fields.contains_key("container_id") && table.starts_with("linux_") {
+        if let Some(check) = crate::container_evidence::check(
+            &case_db,
+            &database_path,
+            fields["container_id"].as_str(),
+        )
+        .map_err(|e| e.to_string())?
+        {
+            fields.insert("identity_confidence".into(), check.status.into());
+            fields.insert("identity_checks".into(), check.reason.into());
+            if let Some(id) = check.inferred {
+                fields.insert("inferred_id".into(), id.into());
+            }
+        }
+    }
+    if table == "macos_activity" {
+        // This detail table is optional in older investigations.
+        if let Ok(mut q)=db.prepare("SELECT kind,disk,mount_path,transport,serial,vendor_id,product_id FROM macos_network WHERE activity_row=?1") {
+            let mut rows=q.query([rowid]).map_err(|e|e.to_string())?;
+            if let Some(row)=rows.next().map_err(|e|e.to_string())?{
+                for (i,key) in ["network_kind","disk","mount_path","transport","serial","vendor_id","product_id"].iter().enumerate(){
+                    if let Ok(value)=row.get::<_,String>(i){fields.insert((*key).into(),value.into());}
+                }
+            }
+        }
+    }
+    let review = if table=="macos_files"{
+        crate::mac_files::review(&case_db,event_id).map_err(|e|e.to_string())?
+    } else if table=="macos_network" || fields.contains_key("network_kind"){
+        crate::mac_network::review(&case_db,event_id).map_err(|e|e.to_string())?
+    } else if table == "macos_access" || fields.get("access_kind").is_some_and(|v|v.is_string()) {
+        crate::mac_access::review(&case_db,event_id).map_err(|e|e.to_string())?
+    } else if table == "macos_apps"
+        || (table == "macos_activity" && fields.get("security_type").is_some_and(|v| v.is_string()))
+    {
+        crate::mac_apps::review(&case_db, event_id).map_err(|e| e.to_string())?
+    } else if matches!(
+        table.as_str(),
+        "browser_context" | "browser_visits" | "browser_downloads"
+    ) {
+        crate::normalize::browser::review(&case_db, event_id).map_err(|e| e.to_string())?
+    } else if table == "macos_activity"
+        || table == "macos_records"
+        || table == "macos_startup"
+        || table == "macos_web"
+    {
+        crate::mac_recovery::review(
+            &case_db,
+            event_id,
+            fields
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
     Ok(SourceRecord {
+        review,
         event_id,
         database: crate::paths::display(&source),
         table,
@@ -409,6 +564,19 @@ mod tests {
         assert_eq!(
             read(0, "login", vec!["alpha".into()], false).unwrap().total,
             9
+        );
+        assert_eq!(read(0, "evtx", vec![], false).unwrap().total, 5000);
+        db.execute(
+            "UPDATE events SET event_type='socket_holder' WHERE id=1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(read(0, "socket_holder", vec![], false).unwrap().total, 1);
+        assert_eq!(
+            timeline_events(root.display().to_string(), "socket_holder".into(), 25)
+                .unwrap()
+                .len(),
+            1
         );
         assert!(read(0, "missing", vec![], true).is_err());
         assert_eq!(read(0, "missing", vec![], false).unwrap().total, 0);

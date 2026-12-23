@@ -125,6 +125,11 @@ h2 span { padding-left:6px; color:var(--muted); font:16px var(--mono); }
 .match { content-visibility:auto; contain-intrinsic-size:auto 86px; }
 .match[open] { border-color:#414961; content-visibility:visible; }
 summary { cursor:pointer; }
+.linux-context { margin:14px 0; border-block:1px solid var(--rule); font-size:14px; overflow-wrap:anywhere; }
+.linux-context summary { color:var(--lavender); padding:10px 0; }
+.linux-context p, .linux-context ul { margin:8px 0; line-height:1.6; }
+.linux-context ul { padding-left:20px; }
+.linux-context code { display:block; margin:12px 0; color:var(--muted); font-size:12px; }
 .match > summary {
   flex-wrap:nowrap;
   padding:16px 19px;
@@ -256,7 +261,7 @@ footer time { font-size:13px; }
   .levels li { margin:0; gap:4px; }
   nav,#print,.tools,#empty,.levels h3,.match > summary::after,.raw:not([open]) { display:none!important; }
   .match,.match[open] { content-visibility:visible; border-color:var(--rule); contain:none; }
-  .match::details-content { display:block; content-visibility:visible; }
+  .linux-context::details-content,.match::details-content { display:block; content-visibility:visible; }
   .match > .match-body { display:block; }
   .fields,.links,.record,.fields dt { background:white; }
   .fields div,.record,.links li,tr,.byline { break-inside:avoid; }

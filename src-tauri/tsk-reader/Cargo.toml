@@ -1,0 +1,12 @@
+[package]
+name = "tsk-reader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libz-sys = { version = "1.1", default-features = false, features = ["static"] }
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }
+zip = { version = "8.6", default-features = false, features = ["deflate"] }

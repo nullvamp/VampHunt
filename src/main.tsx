@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  HardDrive,
   LoaderCircle,
   LockKeyhole,
   Play,
@@ -24,10 +25,14 @@ import {
   X,
 } from "lucide-react";
 import "./styles.css";
+import { LinuxContext, SocketAddresses, type HostContext } from "./LinuxContext";
 import { ExitConfirmation } from "./ExitConfirmation";
+import { type Artifact, parserInputs, matchingArtifacts } from "./artifacts";
 import { UtcText, UtcTime } from "./UtcTime";
+import { AuditRecords } from "./AuditRecords";
 import { Updates, useUpdates } from "./Updates";
 import { WorkflowNav } from "./WorkflowNav";
+import { ImageExplorer, imageExtensions } from "./ImageExplorer";
 import {
   RuleMatches,
   type EvidenceProfile,
@@ -56,14 +61,23 @@ type CaseSummary = {
   path: string;
   created_utc: string;
 };
-type Artifact = {
-  path: string;
-  kind: string;
-  parser: string;
-  size: number;
-  confidence: string;
+type ImageProgress = { stage: "inspect" | "verify" | "hash" | "extract" | "recover" | "free"; bytes: number; total: number; files: number };
+type RecoveryCoverage = {
+  requested: { deleted: boolean; unallocated: boolean };
+  deleted_files: number; metadata_only: number; free_bytes: number;
+  chunks: number; carved: number; warnings: string[];
+};
+type DiskImage = {
+  artifacts_only?:boolean; deferred_files?:number;
+  source: string; sha256: string; format: string; layout: string; imported_utc: string;
+  source_bytes: number; virtual_bytes: number; directory: string;
+  parts?: { name: string; role: string; bytes: number; sha256: string }[];
+  verification?: { media_sha256: string; embedded_match: boolean | null; acquisition_errors: number };
+  volumes: { label?: string; folder: string; filesystem: string; offset: number; files: number; skipped: number; issue?: string; recovery?: RecoveryCoverage }[];
 };
 type Inventory = {
+  disk_image?: DiskImage;
+  linux_context?: HostContext[];
   profile?: EvidenceProfile;
   save_warning?: string;
   files: number;
@@ -140,6 +154,13 @@ type Finding = {
   evidence_count: number;
 };
 type SourceRecord = {
+  review?: {
+    confidence: string;
+    reason: string;
+    details: string[];
+    activity?: { label: string; confidence: string; time: string }[];
+    links: { event_id: number; role: string; summary: string }[];
+  };
   event_id: number;
   database: string;
   table: string;
@@ -204,6 +225,79 @@ const humanSize = (bytes: number) =>
 const readablePath = (value: string) =>
   value.replaceAll("\\\\?\\UNC\\", "\\\\").replaceAll("\\\\?\\", "");
 
+const webFields: Record<string, string> = {
+  domain: "Site", confidence: "Evidence status", detail: "Source details", originator_guid: "Originating client ID",
+  source_locator: "Source record", url: "URL", url_chain: "Download redirects", referrer: "Referrer or origin URL",
+  tab_url: "Tab URL", url_id: "History item ID", browser: "Browser", profile: "Profile folder",
+  time_utc: "Start or visit (UTC)", end_utc: "Finish (UTC)", original_end: "Original finish time",
+  annotation_utc: "Destination recorded (UTC)", bundle_id: "App bundle ID", device_id: "Source device ID",
+  stream: "KnowledgeC stream", opened: "Browser marked as opened", state: "Browser state code",
+  target_path: "Local destination", recorded_path: "Recorded destination", post_path: "Post-download path",
+  received_bytes: "Bytes received", total_bytes: "Expected bytes", mime_type: "MIME type",
+  visit_source: "Visit source code", transition: "Visit type (raw)", duration_us: "Visit duration (microseconds)",
+  load_successful: "Page loaded", http_non_get: "Non-GET request", quarantine_type: "Quarantine type code",
+  from_visit: "Previous visit ID", redirect_source: "Redirect from visit", redirect_destination: "Redirect to visit",
+  agent: "Quarantine agent", identifier: "Record identifier", metadata_id: "Metadata annotation ID",
+  interrupt_reason: "Interruption code", keyword_or_parent_id: "Keyword or parent ID",
+};
+const startupFields: Record<string, string> = {
+  container: "Parent identifier", recorded_url: "Original URL",
+  program: "Configured target", label: "Name or job label", disabled: "Disabled in this record",
+  member_uuid: "Account UUID", arguments: "Program arguments", run_as: "Run as",
+  working_directory: "Working directory", hidden: "Hidden item", team_id: "Team ID",
+  configuration: "Job file", original_path: "Path on Mac", triggers: "Launch conditions",
+  disposition: "Disposition flags", allowed: "Allowed", developer: "Developer name",
+};
+
+const macFields: Record<string, string> = {
+  job_label: "Launch job", domain_uid: "Domain user ID", domain: "Launch domain",
+  child_pid: "Child process ID", launch_state: "Launch state", child_name: "Reported program", launch_reason: "Launch reason",
+  thread_id: "Thread ID", boot_uuid: "Boot UUID", continuous_time: "Mach clock ticks",
+  activity_id: "Activity ID", process_uuid: "Process UUID", missing: "Unresolved message data",
+  event_id: "FSEvents sequence number", file_id: "File ID", flags: "Raw flags",
+  actions: "Recorded changes", item_type: "Item type", format_version: "Journal format",
+  extra_value: "Additional v3 value", path_hex: "Original path bytes (hex)",
+  scope: "Collection root", source_path: "Source file", source_locator: "Property or offset",
+  kind: "Record type", time_utc: "Time (UTC)", original_time: "Original timestamp",
+  host: "Host", account: "Account", uid: "User ID", gid: "Group ID", uuid: "Directory UUID",
+  full_name: "Full name", home: "Home folder", shell: "Login shell", hidden: "Hidden account",
+  group_name: "Group", member_uuid: "Member UUID", computer_name: "Computer name",
+  local_hostname: "Local host name", hostname: "Host name", failure_count: "Failed login count",
+  remote_host: "Remote host", pid: "Process ID", session_id: "Audit session ID",
+  event_code: "Record code", status: "Audit return status", terminal_id: "Terminal ID",
+  effective_uid: "Effective user ID", file_path: "Recorded path", other_file_path: "Additional path",
+  estimated_utc: "Estimated UTC", time_basis: "Time source", clock_sources: "Clock files",
+  message_source: "Message data file",
+};
+
+const containerFields: Record<string, string> = {
+  container_id: "Container ID", pod_uid: "Pod UID", image_id: "Image ID",
+  pid: "Process ID", pid_mode: "PID namespace", scope: "Collection folder",
+  identity_basis: "ID source", identity_confidence: "Container identity", identity_checks: "Evidence checked",
+  inferred_id: "Inferred container ID", assembled_message: "Reassembled message", source_lines: "Joined source lines",
+  expanded_offset: "Byte offset after decompression", partial_id: "Partial message ID",
+  incomplete: "Missing fields", fragment: "CRI marker", record: "JSON record", line: "Source line",
+  gnome_enabled: "Enabled in GNOME", try_exec: "Required executable",
+  original_time: "Original time", time_utc: "Time (UTC)",
+};
+
+function linuxSourceField(key: string, value: unknown, original: boolean) {
+  if (value == null) return null;
+  if (!original) {
+    if (["privileged", "writable", "running", "hidden", "gnome_enabled"].includes(key)) {
+      if (value === 0 || value === 1) return value ? "Yes" : "No";
+    }
+    if (key === "fragment") return value === "P" ? "P (partial)" : "F (full or final)";
+    if (["source_path", "process_source", "scope", "snapshot"].includes(key)) {
+      return readablePath(String(value));
+    }
+    if (["created", "started", "finished", "time_utc", "original_time"].includes(key)) {
+      return <UtcText text={String(value)} />;
+    }
+  }
+  return String(value);
+}
+
 function VampHuntLogo({ size = 24 }: { size?: number }) {
   return (
     <svg
@@ -228,6 +322,59 @@ function VampHuntLogo({ size = 24 }: { size?: number }) {
   );
 }
 
+function ImageDetails({ image }: { image: DiskImage }) {
+  const skipped = image.volumes.reduce((total, v) => total + v.skipped, 0);
+  const excluded = image.volumes.filter((v) => v.issue).length;
+  const incomplete = image.volumes.some((v) => v.recovery?.warnings.length);
+  const parts = image.parts ?? [];
+  const verified = image.verification;
+  const [partPage, setPartPage] = useState(0);
+  const page = Math.min(partPage, Math.max(0, Math.ceil(parts.length / 8) - 1));
+  return (
+    <details className="image-details">
+      <summary>
+        <HardDrive size={15} />
+        <strong>{image.source.split(/[\\/]/).pop()}</strong>
+        <span>{image.format} · {image.layout}</span>
+        {image.artifacts_only && <span>Compact import · {(image.deferred_files??0).toLocaleString()} {image.deferred_files===1?"file":"files"} left on disk</span>}
+        {parts.length > 1 && <span>{parts.length.toLocaleString()} source files</span>}
+        {verified && verified.acquisition_errors > 0 && <em>{verified.acquisition_errors.toLocaleString()} sectors unreadable at acquisition</em>}
+        {incomplete && <em>Recovery incomplete</em>}
+        {(excluded > 0 || skipped > 0) && <em>
+          {[excluded ? `${excluded} ${excluded === 1 ? "volume" : "volumes"} skipped` : "", skipped ? `${skipped.toLocaleString()} ${skipped === 1 ? "entry" : "entries"} skipped` : ""].filter(Boolean).join(" · ")}
+        </em>}
+        <ChevronRight size={14} />
+      </summary>
+      <p>{image.source} · {humanSize(image.source_bytes)} on disk · {humanSize(image.virtual_bytes)} virtual · <UtcTime value={image.imported_utc}/></p>
+      {verified && <section className="media-check">
+        <strong>{verified.embedded_match ? "Acquisition hashes matched" : "Media read successfully · No acquisition hash stored"}</strong>
+        <code>Media SHA-256 {verified.media_sha256}</code>
+      </section>}
+      {parts.length < 2 ? <code>File SHA-256 {image.sha256}</code> : <details className="disk-parts">
+        <summary><ChevronRight size={14} />Source files and hashes</summary>
+        {parts.slice(page * 8, page * 8 + 8).map(part => <section key={part.name}>
+          <strong>{part.name}</strong> · {part.role} · {humanSize(part.bytes)}
+          <code>SHA-256 {part.sha256}</code>
+        </section>)}
+        {parts.length > 8 && <nav aria-label="Image source files">
+          <button disabled={!page} onClick={() => setPartPage(page - 1)}>Previous</button>
+          {page + 1} of {Math.ceil(parts.length / 8)}
+          <button disabled={(page + 1) * 8 >= parts.length} onClick={() => setPartPage(page + 1)}>Next</button>
+        </nav>}
+      </details>}
+      {image.volumes.map((v) => <div key={v.folder}>
+        <strong>{v.folder}</strong><span>{v.filesystem}{v.label && " · " + v.label}</span>
+        <span>Byte offset {v.offset.toLocaleString()}</span>
+        <span>{v.issue ?? `${v.files.toLocaleString()} files · ${v.skipped.toLocaleString()} entries skipped`}</span>
+        {v.recovery?.requested.deleted && <span className="recovery-line">{v.recovery.deleted_files.toLocaleString()} deleted files recovered · {v.recovery.metadata_only.toLocaleString()} records with metadata only</span>}
+        {v.recovery?.requested.unallocated && <span className="recovery-line">{humanSize(v.recovery.free_bytes)} of free space saved for YARA · {v.recovery.carved.toLocaleString()} files found by signature</span>}
+        {v.recovery?.warnings.map(w => <span className="recovery-line warning" key={w}>{w}</span>)}
+      </div>)}
+      <p>File hashes, original locations and skipped entries are recorded in AUDIT\\{image.directory}.files.jsonl.</p>
+    </details>
+  );
+}
+
 function PathField({
   value,
   onChange,
@@ -235,6 +382,7 @@ function PathField({
   browseTitle,
   directory = true,
   extensions,
+  allowImage = false,
   autoFocus = false,
   disabled = false,
   onError,
@@ -245,18 +393,19 @@ function PathField({
   browseTitle: string;
   directory?: boolean;
   extensions?: string[];
+  allowImage?: boolean;
   autoFocus?: boolean;
   disabled?: boolean;
   onError?: (message: string) => void;
 }) {
-  const browse = async () => {
+  const browse = async (disk = false) => {
     try {
       const selected = await openDialog({
-        title: browseTitle,
-        directory,
+        title: disk ? "Choose a disk image" : browseTitle,
+        directory: disk ? false : directory,
         multiple: false,
         defaultPath: value.trim() || undefined,
-        filters:
+        filters: disk ? [{ name: "Disk images", extensions: imageExtensions }] :
           !directory && extensions
             ? [{ name: browseTitle, extensions }]
             : undefined,
@@ -283,8 +432,14 @@ function PathField({
         onClick={() => void browse()}
       >
         <FolderOpen size={14} />
-        Browse
+        {allowImage ? "Folder" : "Browse"}
       </button>
+      {allowImage && (
+        <button className="path-browse" type="button" disabled={disabled} onClick={() => void browse(true)}
+          title="VMware, Hyper-V, E01, Ex01 or raw disk image">
+          <HardDrive size={14} /> Disk image
+        </button>
+      )}
     </div>
   );
 }
@@ -428,6 +583,52 @@ function MultiFilter({
   );
 }
 
+function EvidenceTable({ inventory, busy, ready, onParse }: {
+  inventory: Inventory;
+  busy: boolean;
+  ready: boolean;
+  onParse: (item: Artifact) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const rows = useMemo(() => matchingArtifacts(inventory.artifacts, search), [inventory, search]);
+  const size = 100;
+  const start = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1)) * size;
+  const end = Math.min(rows.length, start + size);
+  const format = (value: number) => value.toLocaleString();
+  const found = Object.values(inventory.detected).reduce((n, count) => n + count, 0);
+  return <>
+    {inventory.truncated && <p className="artifact-note" role="status">
+      Showing {format(inventory.artifacts.length)} of {format(found)} artifacts.
+      Refresh inventory on older cases before parsing. Folder jobs scan the entire collection.
+    </p>}
+    <div className="artifact-tools">
+      <label><Search size={15} /><input type="search" placeholder="Find a path or artifact type"
+        aria-label="Find a path or artifact type" value={search}
+        onChange={e => { setSearch(e.target.value); setPage(0); }} /></label>
+      <span aria-live="polite">{rows.length ? format(start + 1) + "–" + format(end) + " of " + format(rows.length) : "No matching artifacts"}</span>
+      <button aria-label="Previous artifacts" disabled={start === 0} onClick={() => setPage(start / size - 1)}><ChevronLeft size={16} /></button>
+      <button aria-label="Next artifacts" disabled={end === rows.length} onClick={() => setPage(start / size + 1)}><ChevronRight size={16} /></button>
+    </div>
+    <div className="artifact-table" key={start + "|" + search}>
+      <div className="artifact-row head">
+        <span>ARTIFACT</span><span>TYPE</span><span>SIZE</span><span>ACTION</span>
+      </div>
+      {rows.slice(start, end).map(item => (
+        <div className="artifact-row" key={item.parser + "|" + item.path}>
+          <span title={readablePath(item.path)}>{readablePath(item.path)}</span>
+          <span>{item.kind}</span><span>{humanSize(item.size)}</span>
+          <button disabled={busy || !item.parser || !ready}
+            title={!ready ? "Restore Vamparser in Updates" : item.parser === "linux-audit"
+              ? "Parse this audit log and its rotations in the same folder" : item.parser === "linux-processes"
+                ? "Parse saved processes and match their socket descriptors and container groups" : "Parse this file"}
+            onClick={() => onParse(item)}><Play size={13} />Parse</button>
+        </div>
+      ))}
+    </div>
+  </>;
+}
+
 function App() {
   const updates = useUpdates();
   const exitDialog = useRef<HTMLDialogElement>(null);
@@ -442,6 +643,12 @@ function App() {
   const [openPath, setOpenPath] = useState("");
   const [evidencePath, setEvidencePath] = useState("");
   const [validating, setValidating] = useState(false);
+  const [recoverDeleted, setRecoverDeleted] = useState(true);
+  const [recoverFree, setRecoverFree] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const [includeDisk,setIncludeDisk]=useState(false);
+  const [imageProgress, setImageProgress] = useState<ImageProgress | null>(null);
+  const [stoppingImage, setStoppingImage] = useState(false);
   const [parserError, setParserError] = useState<string>();
   const [batchRunning, setBatchRunning] = useState(false);
   const [savedEvidence, setSavedEvidence] = useState<SavedEvidence | null>(null);
@@ -462,6 +669,7 @@ function App() {
   const [message, setMessage] = useState("Create or open a case to begin.");
   const [working, setBusy] = useState(false);
   const [view, setView] = useState<View>("case");
+  const [browseSource, setBrowseSource] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [relationships, setRelationships] = useState<Relationship[] | null>(null);
   const [edgeError, setEdgeError] = useState("");
@@ -560,7 +768,7 @@ function App() {
       selectedEvents, eventId:sourceRecord?.event_id, leadFilter:lastLeadFilter.current, reportTab,
       findingTitle, findingSeverity, findingNotes, reportSeverities, includeReportFindings, includeReportLeads,
       evidencePath, allYara, casesRoot, backupDirectory, caseAction, openPath, caseName, examiner,
-      importPath, scroll, graph:graphState.current?.(), lastScan, preview };
+      importPath, scroll, graph:graphState.current?.(), lastScan, preview, browseSource };
   }
   type Snapshot = ReturnType<typeof snapshot>;
   const restoring = useRef<Snapshot | null>(null);
@@ -592,6 +800,7 @@ function App() {
       if(stopped||!info)return;
       const [token,result]=info;
       const key="vamphunt:resume:"+token;
+      let restored = false;
       setRestarting(true);
       try {
         const data=localStorage.getItem(key);
@@ -609,6 +818,7 @@ function App() {
           restoring.current=saved;
           await activateCase(opened);
           if(stopped)return;
+          setBrowseSource(saved.browseSource ?? "");
           setView(saved.view);
           setFindingTitle(saved.findingTitle);setFindingNotes(saved.findingNotes);setFindingSeverity(saved.findingSeverity);
           setIncludeReportFindings(saved.includeReportFindings);setIncludeReportLeads(saved.includeReportLeads);
@@ -632,11 +842,22 @@ function App() {
             if(!pending.length||++retries>150)window.clearInterval(timer);
           },100);
         }
-        await invoke("update_ready",{token});
-        localStorage.removeItem(key);
+        restored = true;
         setMessage(result==="restored"?"Update failed. Previous version restored.":"Update complete. Workspace restored.");
       }catch(e){setMessage("Could not resume after updating. "+String(e));}
-      finally{if(!stopped)setRestarting(false);}
+      finally {
+        if (!stopped) {
+          // An offline case can prevent restoration even when the app started successfully.
+          try {
+            await invoke("update_ready", {token});
+            if (restored) localStorage.removeItem(key);
+            await updates.refreshParser();
+          } catch (error) {
+            setMessage("Could not confirm the update. " + String(error));
+          }
+          setRestarting(false);
+        }
+      }
     })();
     return ()=>{stopped=true;};
   },[]);
@@ -825,6 +1046,7 @@ function App() {
         casePath: activeCase.path,
         evidencePath: scanPath,
         allYara,
+        includeDisk:includeDisk && !!inventory?.disk_image?.deferred_files,
         onProgress,
       });
       if (currentCase.current !== activeCase) return;
@@ -982,6 +1204,10 @@ function App() {
     const path = discovery?.path ?? (restore ? hint : root);
     currentCase.current = value;
     setActiveCase(value);
+    setBrowseSource("");
+    setRecoverDeleted(true);
+    setCompact(false);setIncludeDisk(false);
+    setRecoverFree(false);
     setJobs(history ?? []);
     setParserError(undefined);
     setSavedEvidence(discovery);
@@ -1004,6 +1230,7 @@ function App() {
   }
 
   function changeEvidencePath(path: string) {
+    if (path !== evidencePath) {setRecoverFree(false);setCompact(false);setIncludeDisk(false);}
     setEvidencePath(path);
     setScanError("");
     setParserError(undefined);
@@ -1176,19 +1403,31 @@ function App() {
     setValidating(true);
     setScanError("");
     setParserError(undefined);
+    let reading = true;
     try {
+      const onProgress = new Channel<ImageProgress>((p) => {
+        if (reading) setImageProgress(p);
+      });
       setMessage(
         reviewingSavedEvidence
           ? "Refreshing the artifact list from case evidence…"
-          : "Copying evidence into the active case and recording SHA-256 values...",
+          : selectingImage ? "Checking the disk layout…" : "Copying evidence into the active case and recording SHA-256 values...",
       );
       const imported = reviewingSavedEvidence
         ? null
         : await invoke<EvidenceImport>("import_evidence", {
             casePath: activeCase.path,
             sourcePath: evidencePath,
+            recovery: selectingImage ? { deleted: recoverDeleted, unallocated: recoverFree,artifacts_only:compact } : undefined,
+            onProgress,
           });
+      reading = false;
+      setImageProgress(null);
       const directory = imported?.path ?? evidencePath;
+      if (imported && selectingImage) {
+        setEvidencePath(directory);
+        setMessage("Looking for artifacts in the extracted files…");
+      }
       const result = await invoke<Inventory>("inventory_evidence", {
         casePath: directory,
         investigationPath: activeCase.path,
@@ -1207,7 +1446,7 @@ function App() {
         ? `Imported and hashed ${imported.files.toLocaleString()} files (${humanSize(imported.bytes)}).`
         : "Using case evidence.";
       setMessage(
-        `${source} ${result.artifacts.length.toLocaleString()} supported artifacts found.` +
+        `${source} ${Object.values(result.detected).reduce((n, count) => n + count, 0).toLocaleString()} supported artifacts found.` +
         (result.unreadable ? ` ${result.unreadable.toLocaleString()} files could not be read.` : "") +
         (result.save_warning ? ` ${result.save_warning}` : ""),
       );
@@ -1215,6 +1454,9 @@ function App() {
       if (evidence) setSavedEvidence({ ...evidence, available: false });
       setMessage(String(error));
     } finally {
+      reading = false;
+      setImageProgress(null);
+      setStoppingImage(false);
       setValidating(false);
     }
   }
@@ -1455,24 +1697,7 @@ function App() {
 
   async function parseDiscovered() {
     if (!activeCase || !inventory || !parserReady) return;
-    const directoryParsers = new Set([
-      "evtx",
-      "prefetch",
-      "lnk",
-      "jump-lists",
-      "recycle-bin",
-    ]);
-    const tasks: Artifact[] = [];
-    const seen = new Set<string>();
-    for (const item of inventory.artifacts) {
-      const input = directoryParsers.has(item.parser)
-        ? evidencePath
-        : item.path;
-      const key = `${item.parser}|${input.toLowerCase()}`;
-      if (!item.parser || seen.has(key)) continue;
-      seen.add(key);
-      tasks.push({ ...item, path: input });
-    }
+    const tasks = parserInputs(inventory.artifacts, evidencePath);
     if (!tasks.length) {
       setMessage("No supported artifacts are ready to parse.");
       return;
@@ -1548,6 +1773,12 @@ function App() {
   const running = batchRunning || !!activeJobId || progress.running;
   const activeJob = activeJobId ? jobs.find((job) => job.job_id === activeJobId) : undefined;
   const reviewingSavedEvidence = !!evidence || (!!restored?.validated && restored.path === evidencePath);
+  const selectingImage = !reviewingSavedEvidence && /\.(vmdk|a?vhdx?|ex?01|img|raw|dd)$/i.test(evidencePath.trim());
+  const imageSource = selectingImage ? evidencePath.trim() : inventory?.disk_image?.source;
+  function exploreImage() {
+    setBrowseSource(imageSource ?? "");
+    setView("image");
+  }
   const completed = workflowProgress({
     caseOpen: !!activeCase,
     validated: inventory?.has_readable_evidence === true || reviewingSavedEvidence || !!restored?.parsed,
@@ -1604,6 +1835,17 @@ function App() {
           />
           <div className="nav-section-label tools-label">Tools</div>
           <div className="tool-links">
+            <button
+              disabled={!activeCase}
+              title={activeCase ? "Browse a disk image read-only" : "Open a case first"}
+              className={view === "image" ? "active" : ""}
+              aria-current={view === "image" ? "page" : undefined}
+              onClick={exploreImage}
+            >
+              <HardDrive size={16} aria-hidden="true" />
+              Image explorer
+              {!activeCase && <LockKeyhole size={13} aria-hidden="true" />}
+            </button>
             <button
               disabled={!hasParsedRecords}
               title={!hasParsedRecords ? "Parse evidence before opening Event explorer" : undefined}
@@ -1905,22 +2147,30 @@ function App() {
             </section>
           </>
         )}
+        {activeCase && view === "image" && (
+          <ImageExplorer key={activeCase.path} caseKey={activeCase.path} initialSource={browseSource} onSource={setBrowseSource} formatSize={humanSize} />
+        )}
         {activeCase && view === "evidence" && (
           <>
             <section className="case-picker">
-              <label>COLLECTED EVIDENCE DIRECTORY</label>
+              <label>EVIDENCE SOURCE</label>
               <div>
                 <PathField
                   value={evidencePath}
-                  placeholder="Folder containing collected artifacts"
+                  placeholder="Evidence folder or disk image"
+                  allowImage
                   onChange={changeEvidencePath}
                   browseTitle="Choose collected evidence folder"
                   disabled={busy}
                   onError={setMessage}
                 />
+                {imageProgress ? <button className="path-browse" disabled={stoppingImage} onClick={() => {
+                  setStoppingImage(true);
+                  void invoke("cancel_image_import").catch((error) => { setStoppingImage(false); setMessage(String(error)); });
+                }}><Square size={12} />{stoppingImage ? "Stopping…" : "Stop import"}</button> :
                 <button disabled={busy || !evidencePath.trim()} onClick={discover}>
                   {reviewingSavedEvidence ? "Refresh inventory" : "Import and discover"}
-                </button>
+                </button>}
                 {inventory && inventory.artifacts.length > 0 && (
                   <button disabled={busy || !parserReady} title={parserReady?undefined:"Restore Vamparser in Updates"} onClick={parseDiscovered}>
                     Parse discovered
@@ -1928,14 +2178,36 @@ function App() {
                 )}
               </div>
               {!parserReady && (updates.parser || updates.parserError) && <p>Parsing requires Vamparser. <button className="parser-hint" onClick={()=>setShowUpdates(true)}>Open Updates</button></p>}
-              {reviewingSavedEvidence && (
+              {imageSource && !validating && <section className="image-launch">
+                <button type="button" onClick={exploreImage}><HardDrive size={15}/>Browse image</button>
+                <span>{selectingImage ? "Inspect files before importing." : "Open the original image read-only."}</span>
+              </section>}
+              {selectingImage && !validating && <fieldset className="image-options" disabled={busy}>
+                <legend>Disk import</legend>
+                {/\.(vmdk|a?vhdx?)$/i.test(evidencePath.trim()) && <p>For snapshots, select the newest disk or its descriptor. Keep its parents and parts in the same folder.</p>}
+                {/\.ex?01$/i.test(evidencePath.trim()) && <p>Keep all segments together. VampHunt checks the full disk against any stored acquisition hashes.</p>}
+                <label><input type="checkbox" checked={compact} onChange={e=>setCompact(e.target.checked)}/>Compact import</label>
+                <label><input type="checkbox" checked={recoverDeleted} onChange={e => setRecoverDeleted(e.target.checked)} />Recover deleted files</label>
+                <label><input type="checkbox" checked={recoverFree} onChange={e => setRecoverFree(e.target.checked)} />Include unallocated space</label>
+                {compact && <p>Keep parser inputs, related files and streams. To scan the remaining files, reconnect this disk and select it in Rule matches.</p>}
+                <p>{recoverFree
+                  ? "Saves free space for YARA and looks for files by signature. Allow room for the full virtual disk and recovered copies."
+                  : compact ? "VampHunt hashes the original disk. Selected recovery options still use case storage." : "The original stays in place. VampHunt hashes it and saves readable files in the case."}</p>
+              </fieldset>}
+              {inventory?.disk_image && <ImageDetails image={inventory.disk_image} />}
+              {reviewingSavedEvidence && !inventory?.disk_image && (
                 <p>
                   {inventory
                     ? "This list reflects the last successful discovery. Parsing requires access to the evidence files."
                     : "No artifact list was saved. Refresh the inventory only if you need to run another parser."}
                 </p>
               )}
-              <p>{readablePath(message)}</p>
+              {imageProgress ? <div className="image-progress" role="status">
+                <progress aria-label="Disk image import" value={imageProgress.total ? imageProgress.bytes : undefined} max={imageProgress.total || 1} />
+                <span>{imageProgress.stage === "inspect" ? "Checking the disk layout…" : (imageProgress.stage === "hash" || imageProgress.stage === "verify")
+                  ? `${imageProgress.stage === "verify" ? "Verifying EWF media" : "Hashing source files"} · ${humanSize(imageProgress.bytes)} of ${humanSize(imageProgress.total)}`
+                  : `${imageProgress.stage === "recover" ? "Recovering deleted files" : imageProgress.stage === "free" ? "Reading unallocated space" : "Extracting files"} · ${imageProgress.files.toLocaleString()} saved · ${humanSize(imageProgress.bytes)}`}</span>
+              </div> : <p>{readablePath(message)}</p>}
             </section>
             {inventory && (
               <section className="results">
@@ -1955,13 +2227,13 @@ function App() {
                     <strong>{inventory.files.toLocaleString()}</strong>
                   </div>
                   <div>
-                    <small>SOURCE SIZE</small>
+                    <small>{inventory.disk_image ? "EXTRACTED SIZE" : "SOURCE SIZE"}</small>
                     <strong>{humanSize(inventory.bytes)}</strong>
                   </div>
                   <div>
                     <small>SUPPORTED</small>
                     <strong>
-                      {inventory.artifacts.length.toLocaleString()}
+                      {Object.values(inventory.detected).reduce((n, count) => n + count, 0).toLocaleString()}
                     </strong>
                   </div>
                   <div>
@@ -1969,31 +2241,8 @@ function App() {
                     <strong>{Object.keys(inventory.detected).length}</strong>
                   </div>
                 </div>
-                <div className="artifact-table">
-                  <div className="artifact-row head">
-                    <span>ARTIFACT</span>
-                    <span>TYPE</span>
-                    <span>SIZE</span>
-                    <span>ACTION</span>
-                  </div>
-                  {inventory.artifacts.slice(0, 500).map((item, index) => (
-                    <div className="artifact-row" key={`${item.path}-${index}`}>
-                      <span title={readablePath(item.path)}>
-                        {readablePath(item.path)}
-                      </span>
-                      <span>{item.kind}</span>
-                      <span>{humanSize(item.size)}</span>
-                      <button
-                        disabled={busy || !item.parser || !parserReady}
-                        title={parserReady?undefined:"Restore Vamparser in Updates"}
-                        onClick={() => runParser(item)}
-                      >
-                        <Play size={13} />
-                        Parse
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                <LinuxContext hosts={inventory.linux_context} />
+                <EvidenceTable key={evidencePath} inventory={inventory} ready={!!parserReady} busy={busy} onParse={runParser} />
               </section>
             )}
           </>
@@ -2071,6 +2320,7 @@ function App() {
               : undefined
             }
             lastScan={lastScan?.path === scanPath ? lastScan.result : undefined}
+            deferred={inventory?.disk_image?.deferred_files??0} includeDisk={includeDisk} setIncludeDisk={setIncludeDisk}
             allYara={allYara}
             onAllYara={setAllYara}
             onScan={runDetections}
@@ -2086,7 +2336,7 @@ function App() {
                 <div className="event-search-field">
                   <Search size={15} />
                   <input
-                    placeholder="Search across every normalized field"
+                    placeholder="Search events, artifacts, hosts, users, paths and processes"
                     aria-label="Search events"
                     value={eventFilter.search}
                     onChange={(event) =>
@@ -2414,6 +2664,39 @@ function App() {
                     <X size={15} />
                   </button>
                 </div>
+                {sourceRecord.review && (
+                  <section className="mac-review" aria-label="Evidence checks">
+                    <div><strong>{sourceRecord.fields.kind === "macos_fsevent" ? "Related activity" :
+                      sourceRecord.table === "macos_files" ? "File activity and Trash" :
+                      sourceRecord.table === "macos_network" || sourceRecord.fields.network_kind ? "Networks and external devices" :
+                      sourceRecord.table === "macos_access" || sourceRecord.fields.access_kind ? "Terminal and remote access" :
+                      sourceRecord.table === "macos_apps" || sourceRecord.fields.security_type ? "Application evidence" :
+                      ["browser_context", "browser_visits", "browser_downloads", "macos_web"].includes(sourceRecord.table) ? "Activity evidence" :
+                      sourceRecord.table === "macos_startup" || String(sourceRecord.fields.kind).endsWith("_hook") ? "Startup evidence" :
+                      sourceRecord.table === "macos_records" ? "Audit outcome" : "Event time"}</strong>
+                      <span data-state={sourceRecord.review.confidence}>{sourceRecord.review.confidence}</span></div>
+                    <p>{sourceRecord.review.reason}</p>
+                    {sourceRecord.review.activity?.length && (
+                      <ul className="trash-activity" aria-label="File operations">
+                        {sourceRecord.review.activity.map((action) => (
+                          <li key={action.label}>
+                            <strong>{action.label}</strong>
+                            <span data-state={action.confidence}>{action.confidence}</span>
+                            <span>{originalTimes ? action.time : <UtcText text={action.time} />}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {sourceRecord.review.details.map((line, index) => <p key={index}>
+                      {originalTimes ? line : <UtcText text={line} />}</p>)}
+                    {sourceRecord.review.links.map((link) => (
+                      <button type="button" key={link.event_id} onClick={() => inspectEvent(link.event_id)}>
+                        <strong>{link.role}<ChevronRight size={14} /></strong>
+                        <span>{originalTimes ? link.summary : <UtcText text={link.summary} />}</span>
+                      </button>
+                    ))}
+                  </section>
+                )}
                 <div className="source-reference">
                   <span>Row reference</span>
                   <code>{sourceRecord.row_reference}</code>
@@ -2424,6 +2707,182 @@ function App() {
                 </div>
                 <dl>
                   {Object.entries(sourceRecord.fields).map(([key, value]) => {
+                    if ((sourceRecord.table === "linux_network" || sourceRecord.table === "linux_sockets") && key === "address_interpretations") {
+                      if (typeof value !== "string") return null;
+                      return <div key={key}>
+                        <dt>Socket addresses</dt>
+                        <dd><SocketAddresses text={value} order={sourceRecord.fields.byte_order} /></dd>
+                      </div>;
+                    }
+                    if (sourceRecord.table === "macos_files") {
+                      if (value == null || value === "" || ["summary", "note"].includes(key)) return null;
+                      if (key === "index_dates" && typeof value === "string") {
+                        try {
+                          const dates = JSON.parse(value) as Record<string, string[]>;
+                          return Object.entries(dates).map(([name, stamps]) => (
+                            <div key={name}>
+                              <dt>{name === "updated" ? "Index updated" : name[0].toUpperCase() + name.slice(1).replaceAll("_", " ")}</dt>
+                              <dd>{stamps.map((stamp, i) => <div key={i}>{originalTimes ? stamp : <UtcText text={stamp} />}</div>)}</dd>
+                            </div>
+                          ));
+                        } catch { /* Preserve older source values below. */ }
+                      }
+                      const labels: Record<string, string> = {
+                        scope: "Collection", source_path: "Source", source_locator: "Source record", kind: "Record type",
+                        target_path: "Recorded path", label: "Name", original_path: "Put Back destination",
+                        put_back_folder: "Original folder as stored", put_back_name: "Original name as stored",
+                        in_trash: "File present in captured Trash", search_text: "Search text", time_basis: "Time source",
+                        file_id: "File ID", parent_id: "Parent ID", size_bytes: "Size in bytes", time_utc: "Recorded time (UTC)",
+                        download_origin: "Download origin", original_time: "Original time", content_type: "Content type",
+                      };
+                      const label = labels[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
+                      let text = String(value);
+                      if (key === "kind") text = text.replace(/^macos_files_/, "").replaceAll("_", " ");
+                      if (key === "in_trash") text = value ? "Yes" : "No";
+                      if (key === "scope" || key === "source_path") text = readablePath(text);
+                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (sourceRecord.table === "macos_network" || sourceRecord.fields.network_kind) {
+                      if (value == null || value === "" || ["activity_row", "summary", "undated", "unresolved"].includes(key)) return null;
+                      const labels: Record<string, string> = {
+                        scope: "Collection", source_path: "Source file", source_locator: "Source record",
+                        kind: "Record type", network_kind: "Device record", ssid: "Wi-Fi network", ssid_hex: "SSID bytes (hex)",
+                        bssid: "Access point (BSSID)", security: "Wi-Fi security", ip: "IP address", router: "Router address",
+                        hardware_address: "Hardware address", router_hardware: "Router hardware address", lease_seconds: "Lease (seconds)",
+                        program: "Process name", transport: "Connection type", label: "Name", disk: "Disk identifier",
+                        mount_path: "Mount point", volume_uuid: "Volume UUID", filesystem: "File system", serial: "Serial number",
+                        vendor_id: "Vendor ID", product_id: "Product ID", boot_uuid: "Boot UUID", original_time: "Original time",
+                        time_utc: "Recorded time (UTC)", first_utc: "First seen (UTC)", counters_since_utc: "Counter start (UTC)",
+                        bytes_in: "Bytes received", bytes_out: "Bytes sent",
+                      };
+                      const label = labels[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
+                      let text = String(value);
+                      if (key === "kind" || key === "network_kind") text = text.replace(/^macos_(net_)?/, "").replaceAll("_", " ");
+                      if (key === "scope" || key === "source_path") text = readablePath(text);
+                      return <div key={key}><dt>{label}</dt><dd>{key.endsWith("_utc") && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (sourceRecord.table === "macos_access" || sourceRecord.fields.access_kind) {
+                      if (value == null || value === "" || ["activity_row", "undated", "unresolved", "summary"].includes(key)) return null;
+                      const type = sourceRecord.fields.access_kind ?? sourceRecord.fields.kind;
+                      const labels: Record<string, string> = {
+                        scope: "Collection", source_path: "Source file", source_locator: "Source record",
+                        kind: "Record type", access_kind: "Access record", account: "Account", target_user: "Target account",
+                        peer: type === "macos_access_grant" ? "Host restriction" : "Remote host",
+                        method: type === "macos_access_key" || type === "macos_access_host" ? "Key type" : "Authentication method",
+                        fingerprint: "Public key fingerprint", program: "Program", session: "Terminal session",
+                        command: "Saved command", setting: type === "macos_access_history" ? "Command detail" : "Setting",
+                        time_utc: "Recorded time (UTC)", original_time: "Original time", duration_seconds: "Duration (seconds)",
+                        uid: "Process user ID", pid: "Process ID",
+                      };
+                      const label = labels[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
+                      let text = String(value);
+                      if (key === "kind" || key === "access_kind") text = text.replace(/^macos_access_/, "").replaceAll("_", " ");
+                      if (key === "scope" || key === "source_path") text = readablePath(text);
+                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (sourceRecord.table === "macos_apps") {
+                      if (value == null || value === "" || key === "summary" || (key === "package_ids" && sourceRecord.fields.package_id)) return null;
+                      const kind = sourceRecord.fields.kind;
+                      const labels: Record<string, string> = {
+                        kind: "Record type", scope: "Collection", source_path: "Source file", source_locator: "Source record",
+                        account: "Account", original_time: "Original time", time_utc: kind === "macos_app_permission" ? "Last modified (UTC)" : "Recorded time (UTC)",
+                        package_id: "Package ID", package_ids: "Package IDs", package_filename: "Package file", bundle_id: "Bundle ID",
+                        file_path: kind === "macos_app_receipt" ? "Install prefix" : "Path", status: kind === "macos_app_permission" ? "Recorded permission" : "Status",
+                        agent: kind === "macos_app_assessment" || kind === "macos_app_provenance" || kind === "macos_app_xprotect_behavior" ? "Signing ID" : "Source application",
+                        service: kind === "macos_app_permission" ? "Privacy service" : "Signature or rule",
+                        status_code: kind === "macos_app_permission" ? "Recorded value" : kind === "macos_app_xprotect_behavior" ? "Reported flag" : "Policy match code",
+                        target: kind === "macos_app_bundle" ? "Declared executable" : kind === "macos_app_permission" ? "Target application" : kind === "macos_app_xprotect_behavior" ? "Responsible process" : "Source",
+                        transaction_id: "Installer session", team_id: "Team ID", code_hash: "Code directory hash", auth_reason: "Authorization reason code",
+                      };
+                      const label = labels[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
+                      let text = String(value);
+                      if (key === "package_ids") {
+                        try { const list: unknown = JSON.parse(text); if (Array.isArray(list)) text = list.join(", "); } catch { /* Keep original field. */ }
+                      }
+                      if (key === "kind") text = text.replace(/^macos_app_/, "").replaceAll("_", " ");
+                      if (key === "scope" || key === "source_path") text = readablePath(text);
+                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (["macos_web", "browser_context", "browser_visits", "browser_downloads"].includes(sourceRecord.table)) {
+                      if (value == null || value === "" || key === "summary" ||
+                        (key === "recorded_path" && value === sourceRecord.fields.target_path)) return null;
+                      const label = key === "origin" && sourceRecord.table === "browser_context" ? "Recorded device origin" :
+                        key === "device_id" && sourceRecord.fields.kind === "macos_web_visit" ? "Originating browser client" :
+                        key === "time_utc" && sourceRecord.table === "browser_context" ? "Recorded time (UTC)" :
+                        webFields[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
+                      let text = String(value);
+                      if (key === "url_chain") {
+                        try {
+                          const urls: unknown = JSON.parse(text);
+                          if (Array.isArray(urls)) return <div key={key}><dt>{label}</dt><dd>
+                            {urls.map((url, i) => <div key={i}><code>{i + 1} &middot; {String(url)}</code></div>)}
+                          </dd></div>;
+                        } catch { /* Preserve unrecognized data as text. */ }
+                      }
+                      if (["opened", "load_successful", "http_non_get", "synthesized"].includes(key) && [0, 1].includes(Number(value)))
+                        text = Number(value) ? "Yes" : "No";
+                      if (key === "source_path" || key === "scope") text = readablePath(text);
+                      return <div key={key}><dt>{label}</dt><dd>{!originalTimes && key.endsWith("_utc") ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (sourceRecord.table === "macos_startup") {
+                      if (value == null || value === "" || (key === "arguments" && value === "[]")
+                        || key === "summary" || key === "filename"
+                        || (key === "original_path" && value === sourceRecord.fields.configuration)) return null;
+                      const label = startupFields[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1);
+                      let text = String(value);
+                      if (["hidden", "allowed", "disabled"].includes(key)) text = Number(value) ? "Yes" : "No";
+                      if (key === "source_path" || key === "scope") text = readablePath(text);
+                      if (key === "arguments") {
+                        try {
+                          const args: unknown = JSON.parse(text);
+                          if (Array.isArray(args)) return <div key={key}><dt>{label}</dt><dd>
+                            {args.map((argument, i) => <div key={i}><code>{i} &middot; {String(argument)}</code></div>)}
+                          </dd></div>;
+                        } catch { /* Keep the stored text visible. */ }
+                      }
+                      return <div key={key}><dt>{label}</dt><dd>{text}</dd></div>;
+                    }
+                    if (sourceRecord.table === "macos_records" || sourceRecord.table === "macos_activity") {
+                      const activity = sourceRecord.table === "macos_activity";
+                      if (activity && ["undated", "unresolved", "summary"].includes(key)) return null;
+                      if (value === null || value === "" || (key === "original_time" && !originalTimes)) return null;
+                      const audit = Number(sourceRecord.fields.event_code) > 100 || String(sourceRecord.fields.kind).startsWith("macos_file_");
+                      const label = key === "security_type" ? "Security record"
+                        : key === "security_code" ? "Recorded result code"
+                        : key === "security_status" ? "Recorded result"
+                        : key === "security_path" ? "Assessed path"
+                        : key === "uid" && activity ? "Recorded user ID"
+                        : key === "source_locator" && activity ? "Record location"
+                        : key === "original_time" && activity && sourceRecord.fields.continuous_time && /^-?\d+$/.test(String(value)) ? "Unix time (ns)"
+                        : key === "uid" && audit ? "Audit user ID"
+                        : macFields[key] ?? key[0].toUpperCase() + key.slice(1);
+                      const text = originalTimes ? String(value) : key === "hidden" ? (Number(value) ? "Yes" : "No")
+                        : key === "status" ? (Number(value) === 0 ? "Success (0)" : "Failed (" + value + ")")
+                        : key === "scope" || key === "source_path" ? readablePath(String(value)) : String(value);
+                      return <div key={key}><dt>{label}</dt>
+                        <dd>{(key === "time_utc" || key === "estimated_utc") && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
+                    }
+                    if (["linux_containers", "linux_mounts", "linux_container_logs", "linux_persistence", "linux_cgroups", "linux_journal_containers"].includes(sourceRecord.table)
+                      || (sourceRecord.table === "linux_journal" && ["container_id", "container_name", "image", "identity_confidence", "identity_checks"].includes(key))) {
+                      const field = linuxSourceField(key, value, originalTimes);
+                      if (field === null) return null;
+                      return <div key={key}>
+                        <dt>{sourceRecord.fields.kind === "docker_local_log" && key === "line" ? "Frame number"
+                          : sourceRecord.fields.kind === "docker_local_log" && key === "fragment" ? "Partial record marker"
+                          : sourceRecord.fields.kind === "docker_local_log" && key === "original_time" ? "Unix time (ns)"
+                          : containerFields[key] ?? key.replaceAll("_", " ")}</dt>
+                        <dd>{field}</dd>
+                      </div>;
+                    }
+                    if (sourceRecord.table.startsWith("linux_") && key === "time_basis" && !value) return null;
+                    if (sourceRecord.table === "linux_audit" && key === "records" && typeof value === "string") {
+                      return (
+                        <div key={key}>
+                          <dt>Source lines</dt>
+                          <dd><AuditRecords key={sourceRecord.event_id} text={value} /></dd>
+                        </div>
+                      );
+                    }
                     const text =
                       value === null ? "NULL"
                       : typeof value === "object" ? JSON.stringify(value)
@@ -2463,8 +2922,8 @@ function App() {
                 <div className="graph-loading" role="status">Loading relationships…</div>
               ) : !relationships.length ? (
                 <div className="graph-loading">
-                  No relationships found. Parse evidence linking a user to a host
-                  or a process to a path to unlock Report.
+                  No relationships found. Report opens when parsed evidence links
+                  a user to a host, a profile to a file, or a process to a path.
                 </div>
               ) : (
                 <Suspense fallback={<div className="graph-loading">Building graph…</div>}>

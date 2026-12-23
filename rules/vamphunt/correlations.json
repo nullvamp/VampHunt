@@ -1,16 +1,388 @@
 {
   "schema": 2,
-  "version": "2026-09-03.6",
+  "version": "2026-12-22.10",
   "name": "VampHunt cross-artifact rules",
   "policy": "Every match is a lead and must retain the normalized source events that caused it.",
   "rules": [
+    {
+      "id": "VH-MAC-019",
+      "title": "Recent program in a temporary folder",
+      "severity": "Medium",
+      "kind": "macos_recent_temporary",
+      "description": "A recent list references an app, script or installer in a temporary folder. Look for process records before concluding it ran."
+    },
+    {
+      "id": "VH-MAC-020",
+      "title": "File in Trash matches a recent item",
+      "severity": "Low",
+      "kind": "macos_recent_trash",
+      "description": "Finder recorded a Put Back destination that matches a recent item for this account. Check the linked audit records for the move time and the account involved."
+    },
+    {
+      "id": "VH-MAC-021",
+      "title": "Spotlight shortcut matches a download",
+      "severity": "Low",
+      "kind": "macos_download_shortcut",
+      "description": "Spotlight and a browser download reference the same app, disk image, installer or command file for this account. Verify the file and check for a launch separately."
+    },
+    {
+      "id": "VH-MAC-016",
+      "title": "Open Wi-Fi join with a matching DHCP lease",
+      "severity": "Low",
+      "kind": "macos_open_wifi",
+      "description": "Wi-Fi history lists an open network. A matching local lease was recorded within two minutes. Check whether this network was expected."
+    },
+    {
+      "id": "VH-MAC-017",
+      "title": "USB storage volume listed as mounted",
+      "severity": "Low",
+      "kind": "macos_usb_volume",
+      "description": "System Profiler lists a USB volume under /Volumes. The inventory does not establish when it was mounted or whether files were copied."
+    },
+    {
+      "id": "VH-MAC-018",
+      "title": "Process sent at least 1 GiB over one network interface type",
+      "severity": "Low",
+      "kind": "macos_large_outbound",
+      "description": "The recorded outbound counter reached 1 GiB for one process and network type. Backups and sync tools can reach this total during normal use. Check the counter period before drawing conclusions."
+    },
+    {
+      "id": "VH-MAC-012",
+      "title": "Remote login succeeded after repeated failures",
+      "severity": "High",
+      "kind": "macos_remote_retries",
+      "description": "The same account and address had at least three failed authentications within ten minutes before a successful login to the same service. Review the source address and account activity."
+    },
+    {
+      "id": "VH-MAC-013",
+      "title": "Sudo policy lists all commands without a password",
+      "severity": "High",
+      "kind": "macos_sudo_unrestricted",
+      "description": "A sudo policy entry lists all hosts and commands with NOPASSWD for root or all target users. Check the complete policy for restrictions and overrides."
+    },
+    {
+      "id": "VH-MAC-014",
+      "title": "Shell startup file references a temporary folder",
+      "severity": "Medium",
+      "kind": "macos_temporary_startup",
+      "description": "A shell startup file references a program or script in a temporary directory. Verify the file and look for separate execution evidence."
+    },
+    {
+      "id": "VH-MAC-015",
+      "title": "SSH authentication succeeded for root",
+      "severity": "High",
+      "kind": "macos_root_ssh",
+      "description": "The SSH service recorded successful authentication to the root account. Check the source address, authentication method and any matching authorized key."
+    },
+    {
+      "id": "VH-MAC-009",
+      "title": "XProtect diagnostic names a signature",
+      "severity": "High",
+      "kind": "macos_xprotect_signature",
+      "description": "XProtect recorded the named signature. Review the action and source. This record alone cannot confirm execution or successful removal."
+    },
+    {
+      "id": "VH-MAC-010",
+      "title": "Gatekeeper recorded a rejection",
+      "severity": "Medium",
+      "kind": "macos_gatekeeper_rejection",
+      "description": "The last rejection record contains a timestamp or file bookmark. Check for later approvals and process records before deciding whether it ran."
+    },
+    {
+      "id": "VH-MAC-011",
+      "title": "Startup application has a sensitive permission",
+      "severity": "Medium",
+      "kind": "macos_startup_permission",
+      "description": "A saved startup item points to an executable with an allowed privacy permission. Verify the software and account. The settings alone cannot show that the app ran or used the permission."
+    },
+    {
+      "id": "VH-MAC-008",
+      "title": "Mac download uses a document name for an app or installer",
+      "severity": "Medium",
+      "kind": "macos_disguised_download",
+      "description": "The recorded download name ends in a document extension followed by .app, .pkg or .dmg. Check the source and any matching process before deciding whether the file ran."
+    },
+    {
+      "id": "VH-MAC-005",
+      "title": "Mac launch job points to Downloads or a temporary folder",
+      "severity": "Medium",
+      "kind": "macos_launch_location",
+      "description": "A launchd job names a program in Downloads or a temporary folder. Check the saved settings and confirm who installed the program."
+    },
+    {
+      "id": "VH-MAC-006",
+      "title": "Mac login item points to Downloads or a temporary folder",
+      "severity": "Medium",
+      "kind": "macos_login_location",
+      "description": "A login item points to a program in Downloads or a temporary folder. Check whether the user intended it to start at login."
+    },
+    {
+      "id": "VH-MAC-007",
+      "title": "Mac login or logout hook configured",
+      "severity": "Low",
+      "kind": "macos_session_hook",
+      "description": "The saved preferences specify a program for login or logout. Check the target against the organization's management policy."
+    },
+    {
+      "id": "VH-MAC-003",
+      "title": "Mac SSH authorized keys file changed",
+      "severity": "Medium",
+      "kind": "macos_authorized_keys_change",
+      "description": "FSEvents recorded a change to an authorized_keys path. Review the file and access records to determine which keys were present. This record alone cannot identify who changed the file or when."
+    },
+    {
+      "id": "VH-MAC-004",
+      "title": "Mac sudo policy file changed",
+      "severity": "Medium",
+      "kind": "macos_sudoers_change",
+      "description": "FSEvents recorded a change to sudoers or a file in sudoers.d. Check the policy contents and review administrative activity. The event does not establish a change in privileges."
+    },
+    {
+      "id": "VH-MAC-001",
+      "title": "Local Mac account other than root has UID 0",
+      "severity": "High",
+      "kind": "macos_extra_root",
+      "description": "The local directory assigns user ID 0 to another account. Check the account and confirm whether the assignment was authorized."
+    },
+    {
+      "id": "VH-MAC-002",
+      "title": "Hidden Mac account listed in the admin group",
+      "severity": "Medium",
+      "kind": "macos_hidden_admin",
+      "description": "A local account with UID 500 or higher has IsHidden enabled and is listed in the admin group on the same Mac. Check whether it is a managed support account."
+    },
+    {
+      "id": "VH-LNX-017",
+      "title": "Docker container configured as privileged",
+      "severity": "High",
+      "kind": "linux_docker_privileged",
+      "description": "The Docker settings enable privileged mode. When available, the linked process and cgroup records share the full container ID in this collection. They cannot establish what privileges a process actually used."
+    },
+    {
+      "id": "VH-LNX-018",
+      "title": "Container mount includes the Docker socket",
+      "severity": "High",
+      "kind": "linux_docker_socket",
+      "description": "A bind mount lists the host Docker socket. Check access controls and runtime records for actual use."
+    },
+    {
+      "id": "VH-LNX-019",
+      "title": "Host root configured as a writable container mount",
+      "severity": "High",
+      "kind": "linux_docker_root",
+      "description": "A bind mount lists the host root with write access. Check the intended mount and activity on the host."
+    },
+    {
+      "id": "VH-LNX-020",
+      "title": "System preload file lists a library in a temporary directory",
+      "severity": "High",
+      "kind": "linux_preload_temporary",
+      "description": "The loader configuration references this path. Verify the library and check process records for evidence it was loaded.",
+      "path_markers": [
+        "/tmp/",
+        "/var/tmp/",
+        "/dev/shm/"
+      ]
+    },
+    {
+      "id": "VH-LNX-021",
+      "title": "Desktop autostart points to a temporary directory",
+      "severity": "Medium",
+      "kind": "linux_autostart_temporary",
+      "description": "The desktop entry names a program in a temporary directory. Check desktop restrictions, overrides and session logs to determine whether it ran.",
+      "path_markers": [
+        "/tmp/",
+        "/var/tmp/",
+        "/dev/shm/"
+      ]
+    },
+    {
+      "id": "VH-LNX-012",
+      "title": "Remote login after repeated failures",
+      "severity": "High",
+      "kind": "linux_accounting_retry",
+      "minimum_count": 3,
+      "window_minutes": 10,
+      "description": "Failed login records and a later session in wtmp share the same account and remote address in this host folder. Check the terminal, authentication logs and timestamp sequence."
+    },
+    {
+      "id": "VH-LNX-013",
+      "title": "SSH key listed for root",
+      "severity": "Medium",
+      "kind": "linux_root_key",
+      "description": "The root account's authorized keys file lists this fingerprint. Check the owner, restrictions and SSH configuration. A listed key alone does not prove it was used."
+    },
+    {
+      "id": "VH-LNX-014",
+      "title": "Sudo entry allows all commands without a password",
+      "severity": "High",
+      "kind": "linux_sudo_all",
+      "description": "A sudoers entry explicitly lists NOPASSWD and ALL for root or all users. Check the host, account and any overriding rules before deciding whether the access applies."
+    },
+    {
+      "id": "VH-LNX-015",
+      "title": "Shell startup file references a temporary path",
+      "severity": "Medium",
+      "kind": "linux_startup_temporary",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "A shell startup file references a program or script in a temporary directory. Check the file and session logs for evidence that it ran."
+    },
+    {
+      "id": "VH-LNX-016",
+      "title": "Process in a temporary directory holds a network socket",
+      "severity": "High",
+      "kind": "linux_socket_temporary",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "The captured executable path points to a temporary directory. A saved file descriptor matches a socket inode in the same snapshot. Check its state and other processes that share the socket."
+    },
+    {
+      "id": "VH-LNX-004",
+      "title": "Shell history names a program in a temporary directory",
+      "severity": "Low",
+      "kind": "linux_history_temporary",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "A saved shell entry starts with a path in a temporary directory. Check the original entry and process logs before attributing execution to a user."
+    },
+    {
+      "id": "VH-LNX-005",
+      "title": "Cron references a program in a temporary directory",
+      "severity": "Medium",
+      "kind": "linux_cron_temporary",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "A cron entry points to a program in a temporary directory. Check the account, file ownership and schedule. The entry alone cannot confirm that a job ran."
+    },
+    {
+      "id": "VH-LNX-007",
+      "title": "Systemd recorded a critical message",
+      "severity": "Medium",
+      "kind": "linux_journal_critical",
+      "description": "The journal recorded a critical, alert or emergency message. Check the service, boot and surrounding events to find the cause. A high priority alone does not establish a compromise."
+    },
+    {
+      "id": "VH-LNX-008",
+      "title": "Linux audit recorded a successful execution from a temporary directory",
+      "severity": "High",
+      "kind": "linux_audit_temp_exec",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "A successful system call and an EXECVE record belong to the same audit event. The executable is in a temporary directory. Check the login user, parent process and file origin."
+    },
+    {
+      "id": "VH-LNX-009",
+      "title": "Package log lists removal of an audit or logging package",
+      "severity": "Medium",
+      "kind": "linux_logging_removal",
+      "file_names": ["auditd", "audit", "rsyslog", "syslog-ng"],
+      "description": "Check the transaction and later package records for an upgrade, replacement or reinstall. The removal entry alone cannot show when logging stopped."
+    },
+    {
+      "id": "VH-LNX-010",
+      "title": "TCP listener on a wildcard address",
+      "severity": "Low",
+      "kind": "linux_wildcard_listener",
+      "markers": ["22", "23", "3389", "5900"],
+      "description": "The socket table shows a listener on a port often used for remote access. Check the owning process and firewall rules before drawing conclusions about reachability."
+    },
+    {
+      "id": "VH-LNX-011",
+      "title": "Trash entry points to a system log or configuration path",
+      "severity": "Medium",
+      "kind": "linux_trash_system_path",
+      "path_markers": ["/var/log/", "/etc/"],
+      "description": "Trash metadata lists the original path. Check the file and audit history to see who moved it and whether it was restored."
+    },
+    {
+      "id": "VH-LNX-006",
+      "title": "Systemd service references a program in a temporary directory",
+      "severity": "Medium",
+      "kind": "linux_service_temporary",
+      "path_markers": ["/tmp/", "/var/tmp/", "/dev/shm/"],
+      "description": "A service directive names a program in a temporary directory. Review the unit and any drop-ins together. A definition alone cannot establish whether a service was enabled or started."
+    },
+    {
+      "id": "VH-LNX-001",
+      "title": "An additional account has UID 0",
+      "severity": "High",
+      "kind": "linux_uid_zero",
+      "description": "The account has the same numeric user ID as root. Check whether it was created intentionally and whether the account can sign in."
+    },
+    {
+      "id": "VH-LNX-002",
+      "title": "SSH accepted authentication for root",
+      "severity": "Medium",
+      "kind": "linux_root_ssh",
+      "description": "SSH accepted the root account from a remote address. Check the address, authentication method and maintenance window."
+    },
+    {
+      "id": "VH-LNX-003",
+      "title": "SSH accepted authentication after repeated failures",
+      "severity": "High",
+      "kind": "linux_ssh_retry",
+      "description": "The same account, host and remote address appear in several failed attempts followed by an accepted login in one log. Check the source and timing. A legitimate user can also mistype a password.",
+      "minimum_count": 3,
+      "window_minutes": 10
+    },
+    {
+      "id": "VH-WIN-007",
+      "title": "Program launched from a download, temporary or public folder",
+      "severity": "Low",
+      "kind": "pca_writable_launch",
+      "description": "The Program Compatibility Assistant recorded a launch from a folder users can often write to. Check the path and launch time against downloads and process logs. Software installers commonly run from these folders.",
+      "path_markers": ["\\downloads\\", "\\appdata\\local\\temp\\", "\\windows\\temp\\", "\\users\\public\\"]
+    },
+    {
+      "id": "VH-WIN-005",
+      "title": "WMI subscription points to a command or script",
+      "severity": "Medium",
+      "kind": "wmi_command_binding",
+      "description": "A saved WMI binding names a command or script consumer. Check the filter, action and namespace. Legitimate software can create these subscriptions. The binding alone cannot show whether it ran."
+    },
+    {
+      "id": "VH-WIN-006",
+      "title": "Remote interactive logon received special privileges",
+      "severity": "Medium",
+      "kind": "remote_session_privileges",
+      "description": "Security events 4624 and 4672 share a computer, account SID and logon ID within one minute in the same log. Check whether the account and remote address were expected.",
+      "window_minutes": 1
+    },
+    {
+      "id": "VH-WIN-001",
+      "title": "Scheduled task points to a program in a user-writable folder",
+      "severity": "Medium",
+      "kind": "task_writable_action",
+      "description": "The task definition references a program under a commonly writable path. Check the principal, action and trigger. The definition alone does not establish execution.",
+      "path_markers": ["\\downloads\\", "\\appdata\\local\\temp\\", "\\appdata\\roaming\\", "\\windows\\temp\\", "\\users\\public\\", "%temp%\\", "%appdata%\\"]
+    },
+    {
+      "id": "VH-WIN-002",
+      "title": "PowerShell history contains a command worth reviewing",
+      "severity": "Medium",
+      "kind": "psreadline_command",
+      "description": "A saved history entry mentions an encoded command, dynamic evaluation or a download method. Review the command in context. History does not establish its result or time.",
+      "markers": ["-encodedcommand ", "invoke-expression", "downloadstring(", "downloadfile(", "frombase64string("]
+    },
+    {
+      "id": "VH-WIN-003",
+      "title": "Browser download target has a misleading double extension",
+      "severity": "High",
+      "kind": "browser_double_extension",
+      "description": "The recorded target ends in an executable or script extension after a document or image extension. Check the download state before concluding that the file was saved.",
+      "decoy_extensions": ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "txt"],
+      "extensions": ["exe", "cmd", "bat", "ps1", "js", "vbs", "scr", "msi", "lnk", "hta"]
+    },
+    {
+      "id": "VH-WIN-004",
+      "title": "Microsoft Defender recorded a detection",
+      "severity": "Medium",
+      "kind": "defender_record",
+      "description": "Defender recorded this detection in its local history. Check the reported resource and hash against other evidence before concluding the threat ran or was removed."
+    },
     {
       "id": "VH-XART-001",
       "title": "Executable or script referenced from a user-writable directory",
       "severity": "Medium",
       "kind": "user_writable_executable",
       "description": "Execution-oriented artifacts reference a program or script under Downloads, Temp, AppData, ProgramData, or Users\\Public.",
-      "artifacts": ["shimcache", "lnk", "jump_list", "amcache"],
+      "artifacts": ["shimcache", "lnk", "jump_list", "amcache", "bam", "dam", "userassist"],
       "extensions": ["exe", "dll", "sys", "ps1", "psm1", "bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "scr", "com", "cpl", "msi"],
       "path_markers": ["\\downloads\\", "\\appdata\\local\\temp\\", "\\appdata\\roaming\\", "\\windows\\temp\\", "\\programdata\\", "\\users\\public\\"]
     },
@@ -252,7 +624,7 @@
       "title": "Risky observed program used the network",
       "severity": "High",
       "kind": "srum_network_execution_link",
-      "description": "SRUM attributes sent or received bytes to a user-writable or known dual-use program that is independently present in execution-oriented artifacts.",
+      "description": "SRUM recorded traffic for a program also found in a launch or application record. Check the paths, volume mapping and times. The totals can cover multiple runs and do not identify a destination.",
       "allowed_path_markers": ["\\googleupdater\\", "\\temp\\google", "\\microsoft\\onedrive\\", "\\discord\\", "\\microsoft\\teams\\"]
     }
   ]

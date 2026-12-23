@@ -18,7 +18,7 @@ on the release page is for updating an existing installation.
 ## Working on a case
 
 1. Create a case, open a saved case folder or import a `.vhcase` backup.
-2. In **Evidence**, select a collected folder and choose **Import and discover**.
+2. In **Evidence**, select a folder or disk image and choose **Import and discover**.
    VampHunt copies the files into the case, records SHA-256 hashes and looks
    for supported artifacts. You can use collections from different tools.
 3. In **Parser jobs**, run one parser or the whole batch. You can cancel a
@@ -34,6 +34,326 @@ on the release page is for updating an existing installation.
 The source collection is read only. VampHunt writes parser output, events,
 findings, reports and audit records inside the case folder.
 
+### Disk images
+
+In **Evidence**, choose **Disk image** or paste the full path to a file.
+Keep the complete disk set together. Choose the file for the point in time
+you want to investigate.
+
+| Disk type | Which file to open |
+| --- | --- |
+| VMware | The standalone `.vmdk` or the descriptor for a split disk or snapshot. Leave its extents and parent disks in place. |
+| Hyper-V | The `.vhd` or `.vhdx` disk, or its `.avhd` or `.avhdx` checkpoint. |
+| EnCase physical image | The first `.E01` or `.Ex01` segment. Keep the remaining segments in the same folder. |
+| Raw | The `.dd`, `.raw` or `.img` file. |
+
+VampHunt checks parent identifiers and disk sizes before combining layers.
+If a snapshot refers to an old host path, place its matching parent beside
+the snapshot under its original filename. VampHunt reads local copies only.
+During import, VampHunt checks an EnCase image against any stored acquisition
+hashes and reports sectors the acquisition tool couldn't read.
+
+It checks single volumes, primary MBR partitions and GPT partitions for
+NTFS, FAT12/16/32, exFAT, ext, HFS+ and unencrypted APFS filesystems.
+APFS volumes can share a container. VampHunt counts its free space once.
+An encrypted APFS volume needs an unlocked copy for file access.
+
+#### Image explorer
+
+Choose **Browse image** in Evidence to open the selected disk, or go to
+**Tools → Image explorer** to inspect another disk without changing the
+case evidence. Select a volume, open a folder and click a file. Use the
+folder names above the list to go back. The filter searches the whole
+current folder, including entries on other pages.
+
+- Drag the line above the preview to resize it. VampHunt remembers the
+  height on this device. Double-click the line to reset it. With the
+  divider focused, use the arrow keys to resize or Enter to reset.
+- **Search disk** finds up to 250 matching names across volumes. Narrow
+  the query for more specific results. Bookmark a file to return
+  to it on this device. Bookmarks stay outside case backups.
+- **Save a copy** exports the selected file or NTFS stream and calculates
+  SHA-256. Choose a new filename. Existing files are never overwritten.
+- Small PNG, JPEG and BMP files have an image preview.
+- **Text** and **Hex** show up to 4,096 bytes at a time. Enter a byte offset
+  in decimal or hexadecimal (for example, `0x200`) to jump within the file.
+- **Calculate SHA-256** reads the entire selected file. You can copy the hash.
+- **Deleted** shows deleted names that remain in this folder. VampHunt checks
+  the allocation map before reading a deleted file. Treat any recovered data
+  as a candidate. A reused record or block can leave only a name.
+- **Volume hex** reads bytes relative to the start of the selected volume.
+  The details pane also shows the absolute disk offset. If partition
+  boundaries cannot be trusted, the whole disk opens in hex with a warning.
+
+Browsing opens the original files read-only. It does not extract evidence,
+verify the entire disk, run parsers or start scans. Close the image or leave
+the explorer to release the source files. If you reopen a case without the
+original disk, saved results and extracted files remain available. Use
+**Change image** or **Browse** to inspect a relocated copy. The saved
+evidence source stays unchanged.
+
+#### Import and recovery
+
+**Import and discover** hashes every source file and extracts readable files
+under `EVIDENCE/Disk-…/Volume-…`. The originals stay where you selected them.
+Back up the original disk set separately. Allow space for the expanded
+files and at least 1 GiB of free space on the case drive. **Stop import**
+discards the unfinished extraction.
+
+**Compact import** saves the files VampHunt recognizes as parser inputs,
+their companion files and NTFS streams. The other live files stay on the
+disk. Keep the original set available at its recorded location. In **Rule
+matches**, select **Also scan** before clicking **Analyze evidence** to
+include those files in a YARA-X scan. VampHunt checks the source hashes
+and removes temporary copies after each batch. Recovery options still
+use case storage.
+
+NTFS compressed files are read as decompressed content. Named streams
+are stored separately under `Streams`. The audit records link them to
+their original file and stream name.
+
+**Recover deleted files** is on by default. It checks deleted entries against
+the filesystem's allocation map. A deleted name with missing or reused data
+stays in the audit log. Files saved under `Recovered` are candidates. FAT can
+lose the first letter of a name and the original order of the file's blocks.
+
+Choose **Include unallocated space** to save free blocks for YARA and look
+for contiguous PNG, JPEG, GIF, BMP, WebP, WAV, AVI, PDF, ZIP and SQLite
+files by signature. For fragmented files, recovery uses surviving filesystem
+records to trace the blocks. VampHunt does not guess the order of unrelated
+fragments. APFS recovery uses free space and live records. Allow room
+for the expanded virtual disk and recovered copies. This option starts off
+for each new image. The extra folders appear beside the live volume folders.
+
+- `Unallocated` contains raw blocks. A match here can be a fragment.
+- `Carved` contains files identified by their contents. The filename gives
+  the starting byte offset within the volume in hexadecimal.
+
+The same data can appear in more than one folder. Compare offsets before
+counting matches as separate findings. Importing does not start a rule scan.
+
+Expand the image name to see file hashes, partition offsets and
+skipped entries. The summary in `AUDIT/Disk-….json` and the file records in
+`AUDIT/Disk-….files.jsonl` travel with the case. Each file record contains a
+relative path and either a hash or the reason it was skipped. FAT modification
+times use the source's local clock. The working copy's Windows timestamps
+are unsuitable for establishing original file activity.
+
+Choose **Parse discovered** to populate Event explorer and Connections.
+**Rule matches → Analyze evidence** scans extracted files and checks case
+events. Reopening a case uses the saved inventory and working files.
+
+The reader skips unsupported volumes, links, special files, compressed or
+encrypted NTFS files and unsafe or conflicting names. It reads the default
+NTFS stream and looks for the USN journal's `$J` stream. Use an extracted
+folder for other formats.
+
+### Mac collections
+
+Choose the extracted folder that contains `System`, `Library` and `private` in Evidence. Keep each Mac in a separate folder. **Import and discover** checks the file names, paths and headers. **Parse discovered** reads the available version, computer names, login preferences, local accounts, groups, account policy dates, session records and supported OpenBSM audit events.
+
+In Event explorer, search for `macos_window_login` or `macos_failed_login`. **View** shows the source property or byte offset and the available account or session details. Use Connections to follow the user, group and terminal links. The HTML report summarizes each Mac separately.
+
+**Analyze evidence** checks for a local account other than root with UID 0 and for a hidden account with UID 500 or higher listed in the admin group. The second check links entries by short name or directory UUID within one collection. Review the linked account and group records before treating a support account as suspicious.
+
+An account policy can retain the last failed login. The session file is a snapshot. Historical coverage depends on the audit files collected.
+
+Keep `private/var/db/diagnostics` and `private/var/db/uuidtext` together when collecting Unified Logs. You can also import a `.logarchive` folder directly or use JSON or newline-delimited JSON from `log show`. Keep each archive intact. A loose `.tracev3` file can lack the clock and text needed to reconstruct dates and messages.
+
+Search for `macos_unified` in Event explorer to review log messages, processes and subsystems. An effective user ID can link to a local account from the same extracted Mac. An independent archive or export stays separate even if a nearby collection has an account with the same ID.
+
+Import the volume's `.fseventsd` folder to see recorded file changes. Search for `macos_fsevent` and open **View** to inspect the path, sequence number, flags and available file ID. The journal alone cannot establish who made a change, which program made it or the exact time. **Analyze evidence** flags changes to SSH authorized keys and sudo policy files for review. The report includes the linked records and shows gaps in log coverage.
+
+Keep each user's Library folder under the original Users directory. Search for `macos_web` to see browser visits, downloads, quarantine and KnowledgeC activity. **View** on a download shows the recorded destination, available times and redirect chain. A linked quarantine entry opens its own source. If several records fit, VampHunt leaves them unpaired. Check the source device for synced app activity.
+
+Keep SQLite journals with the browser databases. Search Event explorer for `browser_recovered_visit` to review earlier visits or `biome_web_usage` to check site activity and its source device. **View** shows the reason for each result. A site reference can come from a background request. It cannot identify a private browsing session.
+
+To compare an older copy, keep the same user and profile paths in both folders, for example `Host/Live/Users/dana/Library/Safari/History.db` and `Host/Snapshots/2026-12-20/Users/dana/Library/Safari/History.db`. Import the parent folder. Open **Browser evidence review** in a new report for matched copies, older records and recovery warnings.
+
+**Analyze evidence** can flag a download named like `Invoice.pdf.pkg`. The filename is a lead. Check the recorded finish, any process at the destination and the original evidence before drawing conclusions about execution.
+
+Search for `macos_files_` in Event explorer to review recent documents, applications, Finder locations, Spotlight shortcuts, indexed files and Trash. Open **View** to see the original record, its time source and matching paths. Search terms are available in that view. Keep a Spotlight store with its matching map files and preserve the original user directories.
+
+Open a Trash or Put Back record to check when a file moved into Trash and what happened next. Each action has its own result. **Confirmed** means a successful audit operation recorded the time. **Estimated** gives a range supported by other records. **Unknown** means the records are missing or disagree. A move back to the original path is shown separately. Removing a path leaves open the possibility of another copy or hard link.
+
+Keep the Mac's `private/var/audit`, `.fseventsd` and `Users` folders together when collecting them. These checks run as you view records or generate a report. To compare exported snapshots, import their common folder together. Preserve the original paths under each UTC label, for example `Studio/Snapshots/20261220T080000Z/Users/dana/Documents` and `Studio/Snapshots/20261220T090000Z/Users/dana/.Trash`. Use the recorded snapshot creation times for the labels. VampHunt reads exported files only.
+
+**Analyze evidence** checks for recent programs in temporary folders, files in Trash with a matching recent item, and Spotlight shortcuts that match downloaded installers, apps, command files or disk images. Check the supporting records before drawing conclusions about execution or deletion. New reports include **Mac file activity and Trash**.
+
+Search for `macos_net_` in Event explorer to see Wi-Fi, DHCP, process counters and device records. To find volume changes in the filesystem journal, search for `macos_fsevent` and `Volumes`. Open **View** on a join to follow its matching lease. A saved or nearby Wi-Fi network alone cannot establish a connection.
+
+Keep the original Mac directory structure and any SQLite journals. To include device inventory, supply a System Profiler JSON export with the USB and storage sections together. **Analyze evidence** checks open Wi-Fi joins against local leases, flags mounted USB volumes in the inventory and highlights process counters of at least 1 GiB sent over a single network type. A counter alone cannot identify a particular transmission or file. Find these records in **Mac networks and external devices** in a new HTML report.
+
+Search for `macos_access_` in Event explorer to see Terminal sessions, shell history, SSH, Screen Sharing and sudo. Open **View** to inspect the saved command, matching public key or earlier failed logins. Command history can repeat across Terminal windows. Look at the source file and session before counting commands.
+
+**Analyze evidence** checks for a successful remote login after repeated failures, direct root SSH authentication, sudo entries allowing all commands without a password, and shell startup paths in temporary folders. One click runs these checks with the rest of the rules. New reports include **Mac Terminal and remote access**.
+
+Search for `macos_app_permission` to see privacy decisions. Open **View** to trace a permission through the app, startup entry, package file list and installer. Where the path and times agree, follow the package back to a browser download and quarantine record. A permission timestamp records the last change. Only separate evidence can show whether an application ran or used that permission.
+
+Search for `macos_app_` to include installation history, Gatekeeper and XProtect. **Analyze evidence** checks XProtect diagnostic signatures, the last recorded Gatekeeper rejection and sensitive permissions linked to a startup target. The **Mac installations and permissions** section in a new report includes the supporting evidence.
+
+Search for `macos_launch`, `macos_login_item` or `macos_background` to review programs configured to start. Open **View** for the target, argument list and launch conditions. A linked override can disagree with the original job. The background task record shows the saved permission separately. For login items inside an app bundle, the viewer keeps the recorded URL and the resolved target.
+
+A startup review shows how strongly the available evidence supports execution.
+
+- **Confirmed** links a launchd job with its child process on the same Mac and boot. The process ID, executable path and reliable times must agree within two seconds.
+- **Corroborated** means a matching job or executable appears in the logs, but the full link is missing.
+- **Configuration only** means there is no matching execution record. A file change alone stays in this category.
+- **Conflicting evidence** identifies different targets, competing job definitions or inconsistent records. Follow the links to compare the sources.
+
+A confirmed match covers an observed launch. The saved job file may have changed since then. Its current contents and enabled state cannot establish the arguments used at that time.
+
+**Analyze evidence** checks launch jobs and login items that point to Downloads or temporary folders and flags legacy login or logout hooks. The report includes the first 50 startup records and their supporting evidence. The full argument list stays in Event explorer.
+
+In Event explorer, choose **View** to see the evidence behind a Mac record. **Confirmed** identifies a directly recorded outcome or time from a matching clock or dated export. **Corroborated** shows when records agree. **Estimated** uses the trace header and elapsed clock ticks. **Unknown** means the records are missing, ambiguous or in conflict. You can open each linked record to check the source.
+
+Keep detached clock files under the same collection root. A dated log export at that root can help verify a native entry when its boot, ticks and thread agree. The parser also checks other traces from the same boot for missing message text. Estimates stay out of the verified timeline. The report summarizes these checks and includes the evidence behind selected findings.
+
+A file audit operation can support a journal change when its path, change type and file ID match. Related log and login records can add context. User IDs and times belong to the supporting records. A path alone cannot establish who changed a file. New folder imports record the source file's modification time. Extraction can affect that time.
+
+### Linux collections
+
+Import the extracted host directory on the Evidence tab. Keep `etc` and `var/log` in place. Parser jobs recognizes `os-release`, `hostname`, `passwd`, `group`, `auth.log`, `secure`, `audit.log`, binary systemd journals and JSON lines exported by `journalctl -o json`. Authentication and audit logs can include numbered, dated and gzip-compressed rotations.
+
+Open a journal entry to check the service, boot ID, sequence number and available message. In **Filters → Event type**, select `audit_exec_success` or `audit_exec_failed` to distinguish outcomes. The audit source record lists the lines grouped into that event. VampHunt groups sibling audit rotations in one job. Each source line names its original file. Keep different hosts in separate folders, especially if their logs omit the node name.
+
+If a journal is damaged, Parser jobs shows how many entries were recovered and how many the header reported. Search Event explorer for `Recovered` to inspect their sequence numbers and original byte offsets. New HTML reports include a warning. The original journal stays untouched. Previously saved cases keep their original results until you choose to parse again.
+
+Manual analysis flags messages with journal priorities 0 through 2 and successful executions from `/tmp`, `/var/tmp` or `/dev/shm`. The execution rule checks the executable recorded by the system call. A path in a command argument or a failed attempt alone cannot trigger it.
+
+In Event explorer search for an address or account, or filter by the `ssh_failed` event type. Open a record to check the source line and original time. A syslog entry without a year stays undated unless the same event can be matched to a dated record. A sudo record shows the decision and program name. It does not establish that the program finished.
+
+Choose **Analyze evidence** in Rule matches when ready. The Linux rules flag a non-root account with UID 0, accepted SSH authentication for root and three failed attempts followed by an acceptance in ten minutes. The last check requires the same file, host, account and remote IP, plus reliable times. Open the linked records before drawing a conclusion.
+
+#### Login sessions, running processes and access settings
+
+Keep one folder per host and capture. On **Evidence**, choose **Import and discover** for a new collection or **Refresh inventory** to find these files in a saved case. Parse the records you want to review. Opening a case leaves earlier work in place.
+
+| Question | What to look for in Event explorer |
+| --- | --- |
+| Who signed in? | Compare `login_failed` in btmp with `login_session` and `session_end` in wtmp. Paired records show a duration and the login's byte offset. Check `session_snapshot` for utmp and `last_login` for lastlog entries indexed by UID. |
+| Which process held a connection? | Search the IP address and select `socket_holder`. **View** shows the process, descriptor, inode and network table line. Each saved `proc` folder is one job. **Connections** links parents, children and sockets in that snapshot. |
+| Which accounts have configured access? | Check `authorized_key` for SSH fingerprints and `sudo_grant` for the listed user or group, host, run-as user, password tag and command. Profiles come from the collected paths. |
+| What could run when a shell starts? | Review `startup_source` and `startup_program`. Check process or audit records for evidence of execution. |
+
+Choose **Analyze evidence** to look for a login after repeated failures, SSH keys listed for root, broad passwordless sudo entries, temporary paths in shell startup files and processes in temporary directories holding sockets. Open the linked records in each match. New HTML reports include the supporting details.
+
+The process reader needs saved text copies of the `exe` and `fd` link targets for those fields. A socket can have multiple holders. Configuration entries alone cannot establish actual access. Keep the original files to check includes, conditional statements and site-specific settings.
+
+#### Packages, network activity and desktop files
+
+Keep the original directory names when copying files. Choose **Import and discover**, then **Parse discovered**. Use the following searches and filters in Event explorer.
+
+| Question | Where to look |
+| --- | --- |
+| Which packages changed? | Search for the package name. Check the manager, action, versions, source line and transaction state. APT and dpkg can describe the same change. |
+| Which addresses appear in firewall logs? | Search for the address, then filter by `firewall_block` or `firewall_allow`. DNS and hosts entries describe configuration. |
+| Which TCP ports were listening? | Filter by `tcp_listen`. Review the local address, UID and socket inode. Compare with `tcp_established`. Socket snapshots have no observed start time. |
+| What happened to a path? | Search by filename. Check `recent_file`, `file_trashed`, `audit_path_create`, `audit_path_delete` and `audit_path_change`. Open the audit source to see every path in a grouped operation. |
+
+Use **Analyze evidence** to review removal entries for logging packages, wildcard listeners on selected remote access ports and Trash entries under `/etc/` or `/var/log/`. Check later events for a reinstall or restore. Open the source record to see the original time and how the UTC value was obtained.
+
+#### Containers and startup files
+
+Keep one host snapshot per folder. Include its Docker container directories, collected logs and saved `proc/PID/cgroup` files with the matching process records. A saved `docker-inspect.json` can go at the root of that host folder. Preserve the original paths for Kubernetes logs under `var/log/pods` or `var/log/containers`. Use regular files for captured logs.
+
+In **Event explorer**, search for a full container ID, a pod name or a phrase from the first 320 characters of a log message. **View** shows the message and its source line. For CRI messages, the final record can show a reassembled message alongside the original text and line numbers. A gap leaves the fragments separate. Docker local logs and Podman k8s-file logs are also supported. Log messages can contain sensitive information. Review any selected events before sharing a report or CSV.
+
+In **Connections**, follow a process to its container, image, mounts and logs. In **Rule matches**, choose **Analyze evidence** to check for privileged settings, Docker socket mounts, writable host root mounts and temporary paths in preload or desktop startup entries. Review the linked records to distinguish a setting from observed activity. The event types `module_config` and `module_snapshot` show modules listed for startup and modules seen in a captured system.
+
+Open a container event and select **View** to see which files support its identity. **Confirmed** requires the same full ID from more than one kind of evidence under the same host root. **Inferred** indicates a single source type or a unique matching Kubernetes log copy. **Unresolved** means evidence is missing or conflicts. These labels refer only to identity. A matching process or journal does not prove which privileges were used.
+
+The HTML report lists recovery counts when messages were reassembled, records were skipped or fields were missing. Existing cases open with their saved results. Refresh the inventory and parse the affected files to apply the new checks.
+
+#### Linux clock and socket checks
+
+Keep each host in its own folder with the original directory structure. **Import and discover** checks the host's clock settings against logs and checks socket addresses against CPU, executable and network data. In **Evidence**, open **View checks** to see what supported each result. The HTML report includes the checks used during parsing.
+
+- **Confirmed** means independent checks agree. **Inferred** means there is useful evidence with less support. An offset inferred from logs applies only within the observed interval.
+- **Conflicting** means the inputs disagree. **Unknown** means the checks lacked enough usable data. The affected fields stay unresolved. Event explorer shows the raw socket values and both possible readings when the byte order is uncertain.
+
+Reopening a case leaves its results in place. To apply these checks to an older collection, choose **Refresh inventory** in Evidence and parse the affected files again. Run **Analyze evidence** when ready.
+
+#### Shell history and scheduled work
+
+Keep the original paths for `.bash_history`, `.zsh_history`, `etc/crontab`, `etc/cron.d`, user cron spools and systemd service and timer files. For user crontabs the filename supplies the account. A history profile is inferred from its directory. Standalone shell history and cron files are shared by several operating systems.
+
+In Event explorer, search by program name, schedule or unit. Use **View** to inspect the source lines and command. Event summaries omit arguments. Parser databases, backups and source records can still contain secrets. Treat them as sensitive.
+
+Three rules look for direct program paths under `/tmp/`, `/var/tmp/` and `/dev/shm/` in history, cron and services. Review the linked entry and check the host logs for actual execution. Timer schedules and service definitions remain undated. Drop-ins are shown separately from the base unit.
+
+### Windows collections
+
+Event explorer shows SRUM traffic totals by application or service and account
+when the database contains those details. Select `srum_network` in the
+event type filter. The totals can cover more than one run.
+
+Windows Search indexes show which items Windows recorded. To see File
+Explorer queries, parse the user's NTUSER.DAT and select `explorer_search`.
+VampHunt also reads Timeline databases, Program Compatibility Assistant logs
+and Windows Error Reporting files. Keep the matching `-wal` file with
+`Windows.db` or `ActivitiesCache.db` when available.
+
+Clipboard text can appear in **View** on the original Timeline record.
+Treat parser databases and case backups as sensitive. The normal event
+summary and generated report omit the clipboard text.
+
+For WMI subscriptions, keep `OBJECTS.DATA`, `INDEX.BTR` and the available
+`MAPPING1.MAP` through `MAPPING3.MAP` files together. VampHunt offers one
+job for the repository. Inspect the filter, consumer and binding in Event
+explorer. Connections shows which consumer is bound to each filter.
+
+Keep each host and volume in its own folder. For example, put `$MFT` and
+`$J` together under `HostA\D\`. VampHunt also recognizes
+`HostA\D\$Extend\$UsnJrnl\$J`. It uses the single-letter folder as the
+drive label. If that label is missing, paths have no drive letter.
+
+In Event explorer, look for `alternate_name`, `named_stream` or
+`file_change`. Open an MFT record to compare the two sets of dates.
+The journal supplies the filename at the time of the change. Its folder
+path comes from the collected MFT and may have changed since then.
+When the parent cannot be verified, the filename stays visible on its own.
+Existing cases keep their saved results. Parse the original files again
+to get these fields.
+
+An extracted NTFS `$LogFile` has its own parser job. Search for a filename,
+log sequence number or operation. The source record includes the file offset
+and any available redo and undo details. File timestamps describe metadata
+carried by the operation. The transaction itself stays undated.
+
+The SOFTWARE hive supplies network profiles, local connection dates and
+available gateway and DNS details. The browser job also reads Firefox
+bookmarks, saved download destinations and Chromium keyword searches.
+
+VampHunt can now read task definitions, PSReadLine history, Chromium visits and
+downloads, and Firefox visits. Keep browser journals alongside the database.
+The Registry job decodes UserAssist, BAM, DAM, ShellBags, recent documents,
+Open/Save and LastVisited history, saved Remote Desktop targets, service
+settings and USB device history. Keep the original profile folders, including
+`NTUSER.DAT` and `UsrClass.dat`, and the host's `SYSTEM` hive. Leave each
+hive's `.LOG1` and `.LOG2` files beside it. Check Parser jobs for warnings
+about missing or incomplete transactions.
+
+VampHunt also recognizes Defender DetectionHistory files. Search Event
+explorer for a threat name and open its source to review the reported
+resource, detection ID and available tracking details. A detection alone
+cannot establish whether the file ran or Defender removed it.
+
+For a saved case, select **Evidence → Refresh inventory** to find newly
+supported files. Search by path or type and use **Parse** on an individual
+file. **Parse discovered** runs the whole collection, including items outside
+the current results. Each job writes a new database, so rerunning completed
+jobs can add duplicate timeline entries. Existing cases keep their earlier
+results until you choose to run another job.
+
+The new rules flag task actions in common writable locations, selected
+PowerShell history entries and downloads with misleading double extensions.
+They also surface Defender detections and show available service settings
+when a service executable is in a user-writable folder.
+Select **Analyze evidence** to run them. Check the source before reporting
+execution or a successful download. Review any URLs and command text that
+will appear in an exported report.
+
 ### Case flow
 
 The highlighted card shows the open view. Checkmarks show completed work.
@@ -45,7 +365,7 @@ Opening a different view never advances the workflow or starts a scan.
   successful batch. Failed, cancelled and incomplete batches do not count.
   A retry keeps progress from earlier successful runs on the same evidence.
 - **Report** opens when the investigation database contains a relationship
-  between a user and a host or between a process and a path. Generating an
+  between a user and a host, a process and a path, or a profile and a history file. Generating an
   HTML investigation report completes the final step. CSV exports are separate.
 
 Reopening uses the saved inventory, parser history, relationship count and
@@ -109,7 +429,7 @@ VampHunt uses four sets of rules.
 - YARA Forge Core through YARA-X for binaries, scripts, and other files.
 - Hayabusa rules and SigmaHQ rules through Hayabusa for raw Windows EVTX files.
 - WithSecureLabs Chainsaw rules for raw Windows artifacts, including EVTX and `$MFT`.
-- 29 VampHunt rules for cross-artifact and parsed-record analysis across EVTX, Registry, Prefetch, Shimcache, Amcache, LNK, Jump Lists, MFT, USN, SRUM, and the Recycle Bin.
+- 64 VampHunt rules covering Windows artifacts, Mac accounts, groups, startup settings and filesystem changes, Linux accounts, SSH, shell history, startup settings, scheduled work, journals, audit events, packages, listeners, containers and Trash entries.
 
 ### Evidence OS and rule selection
 
@@ -124,7 +444,7 @@ headers again without running rules or parsers. **Analyze evidence** also checks
 the OS before running rules. Reopening a case never starts a scan.
 
 Windows event logs, known registry hives, Prefetch and SRUM, Linux journals
-and OS release files, and the macOS system version plist provide OS signals.
+and OS release files, and recognized Mac system, account, startup, session, log and journal files provide OS signals.
 An executable alone cannot establish the host OS. An NTFS master file table
 can enable Chainsaw without identifying the host.
 
@@ -136,9 +456,9 @@ pack formats keep the full pack. Choose **All YARA rules** for a broad hunt,
 especially for payloads in scripts and archives. OS estimates are heuristic.
 
 Hayabusa uses compatible EVTX logs. Chainsaw selects the event log and/or MFT
-rule folders. VampHunt correlations still cover parsed records across the case
-and are skipped for a Linux-only or macOS-only selection without Windows
-artifacts, or when the case has no parsed events. The last scan shows the
+rule folders. A Linux or macOS collection uses its own correlation rules.
+Mixed cases can use rules from all three systems on their respective records.
+Correlation requires parsed events. The last scan shows the
 layers used and skipped. The case's `AUDIT/detection-run-*.json` files also
 record the target, OS indicators and excluded rule IDs. Saved leads remain
 available across scans.
@@ -200,6 +520,10 @@ feeds from **Updates** after extracting it.
 
 ### Vamparser setup
 
+VampHunt updates the bundled parser from v0.2.6 and v0.2.7 automatically
+when the new app starts. If the parser has been replaced with a different
+build, open **Updates** to review it.
+
 Open **Updates → Evidence parser** to manage `vamparser.exe` beside
 `VampHunt.exe`. **Restore** or **Repair** installs the embedded copy offline.
 **Update all** also restores a missing or unverified parser. **Choose local EXE**
@@ -241,8 +565,10 @@ replacement for the original acquisition or its chain-of-custody records.
 VampHunt uses Tauri 2, Rust, React and TypeScript. On Windows, install Node.js,
 Rust through rustup, the Visual Studio C++ desktop build tools and WebView2.
 
-Download [Vamparser v0.1.0](https://github.com/nullvamp/Vamparser/releases/tag/v0.1.0)
-and save its executable as `src-tauri/binaries/vamparser-x86_64-pc-windows-msvc.exe`.
+This tree uses [Vamparser 0.23.0](https://github.com/nullvamp/Vamparser/releases/tag/v0.23.0). Place the approved build at
+`src-tauri/binaries/vamparser-x86_64-pc-windows-msvc.exe`.
+For development builds from source, review the resulting binary and set
+`APPROVED_VAMPARSER_SHA256` to its hash before compiling VampHunt.
 See the [parser contract](docs/PARSER_CONTRACT.md) for the version and hash checks.
 
 ```powershell

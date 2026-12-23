@@ -9,8 +9,13 @@ use std::{
 
 // A compatible parser is part of this build's forensic contract. Never run an
 // unverified candidate to ask it for its version.
-const VERSION: &str = "0.1.0";
+pub(crate) const VERSION: &str = "0.23.0";
 const RECOVERY: &[u8] = include_bytes!("../binaries/vamparser-x86_64-pc-windows-msvc.exe");
+// Published 0.1.0 and the previous local preview. Leave other builds alone.
+const PREVIOUS_PARSERS: [&str; 2] = [
+    "b7d5922328c312517f0f1515282f69e64be76dd64603b47c789a38247556549d",
+    "f517acfd6e084cea18a0bc461b86d32243e4d543953db2cdc464a6a18ff444a7",
+];
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 static PARSER: RwLock<()> = RwLock::new(());
 
@@ -68,9 +73,19 @@ fn inspect(path: &Path) -> ParserStatus {
 
 #[tauri::command]
 pub async fn vamparser_status() -> Result<ParserStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| Ok(inspect(&managed_path()?)))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = managed_path()?;
+        let status = inspect(&path);
+        if status.state == "invalid" && !crate::updates::portable::awaiting_restart_confirmation() {
+            if let Ok(_busy) = crate::updates::BUSY.try_lock() {
+                // A read-only installation still offers the usual repair controls.
+                return Ok(upgrade_previous(&path).unwrap_or_else(|_| inspect(&path)));
+            }
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn read_local(source: &Path) -> Result<Vec<u8>, String> {
@@ -92,7 +107,24 @@ fn read_local(source: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn upgrade_previous(path: &Path) -> Result<ParserStatus, String> {
+    let previous = read_local(path)?;
+    let digest = format!("{:x}", Sha256::digest(&previous));
+    if !PREVIOUS_PARSERS.contains(&digest.as_str()) {
+        return Ok(inspect(path));
+    }
+    replace_parser(path, RECOVERY, Some(&previous))
+}
+
 fn install_bytes(path: &Path, bytes: &[u8]) -> Result<ParserStatus, String> {
+    replace_parser(path, bytes, None)
+}
+
+fn replace_parser(
+    path: &Path,
+    bytes: &[u8],
+    previous: Option<&[u8]>,
+) -> Result<ParserStatus, String> {
     if format!("{:x}", Sha256::digest(bytes)) != crate::jobs::APPROVED_VAMPARSER_SHA256 {
         return Err(format!("This file does not match the approved Vamparser {VERSION} build. No files were changed."));
     }
@@ -118,6 +150,11 @@ fn install_bytes(path: &Path, bytes: &[u8]) -> Result<ParserStatus, String> {
         .map_err(|e| e.to_string())?;
     if inspect(file.path()).state != "ready" {
         return Err("The staged parser failed verification.".into());
+    }
+    if let Some(expected) = previous {
+        if read_local(path)? != expected {
+            return Err("Vamparser changed during the update. Recheck it in Updates.".into());
+        }
     }
     file.persist(path).map_err(|e| {
         format!("Could not install vamparser.exe. Close other parser processes and retry. {e}")
@@ -187,6 +224,276 @@ pub struct ParserCapability {
 #[tauri::command]
 pub fn parser_capabilities() -> Vec<ParserCapability> {
     vec![
+        ParserCapability {
+            id: "macos-unified",
+            name: "Mac Unified Logs",
+            artifacts: &["logarchive", "tracev3", "log show JSON"],
+        },
+        ParserCapability {
+            id: "macos-fsevents",
+            name: "Mac filesystem activity",
+            artifacts: &[".fseventsd", "FSEvents v1, v2 and v3"],
+        },
+        ParserCapability {
+            id: "macos-system",
+            name: "Mac system and host",
+            artifacts: &[
+                "SystemVersion.plist",
+                "SystemConfiguration preferences",
+                "login window",
+            ],
+        },
+        ParserCapability {
+            id: "macos-accounts",
+            name: "Mac users and groups",
+            artifacts: &["Local directory users", "groups", "account policy"],
+        },
+        ParserCapability {
+            id: "macos-files",
+            name: "Mac files and user activity",
+            artifacts: &[
+                "Recent files and folders",
+                "Finder and Spotlight searches",
+                "Trash and Put Back records",
+                "Spotlight stores",
+            ],
+        },
+        ParserCapability {
+            id: "macos-network",
+            name: "Mac networks and external devices",
+            artifacts: &[
+                "Wi-Fi history",
+                "Interfaces and DHCP",
+                "Network usage",
+                "USB and storage inventory",
+            ],
+        },
+        ParserCapability {
+            id: "macos-access",
+            name: "Mac Terminal and remote access",
+            artifacts: &[
+                "Terminal history and sessions",
+                "SSH keys and hosts",
+                "SSH server settings",
+                "Shell startup",
+                "Sudo policy",
+                "Remote access logs",
+            ],
+        },
+        ParserCapability {
+            id: "macos-apps",
+            name: "Mac installations and permissions",
+            artifacts: &[
+                "Install history",
+                "Installer logs",
+                "Receipts and file lists",
+                "App bundles",
+                "Gatekeeper",
+                "XProtect",
+                "TCC permissions",
+            ],
+        },
+        ParserCapability {
+            id: "macos-web",
+            name: "Mac browser and app activity",
+            artifacts: &[
+                "Safari",
+                "Chromium",
+                "Firefox",
+                "Quarantine events",
+                "KnowledgeC",
+                "Biome",
+                "Browser storage",
+                "Recovered history",
+            ],
+        },
+        ParserCapability {
+            id: "macos-startup",
+            name: "Mac startup and login items",
+            artifacts: &[
+                "LaunchAgents",
+                "LaunchDaemons",
+                "Background items",
+                "Launch overrides",
+            ],
+        },
+        ParserCapability {
+            id: "macos-logins",
+            name: "Mac logins and sessions",
+            artifacts: &["utmpx", "OpenBSM audit trails"],
+        },
+        ParserCapability {
+            id: "linux-system",
+            name: "Linux host and accounts",
+            artifacts: &["os-release", "hostname", "passwd", "group"],
+        },
+        ParserCapability {
+            id: "linux-history",
+            name: "Bash and Zsh history",
+            artifacts: &[".bash_history", ".zsh_history", ".zhistory"],
+        },
+        ParserCapability {
+            id: "linux-cron",
+            name: "Cron schedules",
+            artifacts: &["crontab", "cron.d", "crontabs"],
+        },
+        ParserCapability {
+            id: "linux-unit",
+            name: "Systemd services and timers",
+            artifacts: &[".service", ".timer", ".service.d", ".timer.d"],
+        },
+        ParserCapability {
+            id: "linux-journal",
+            name: "Systemd journal",
+            artifacts: &[".journal", ".journal~"],
+        },
+        ParserCapability {
+            id: "linux-packages",
+            name: "Linux package history",
+            artifacts: &[
+                "dpkg.log",
+                "apt/history.log",
+                "dnf.rpm.log",
+                "yum.log",
+                "pacman.log",
+            ],
+        },
+        ParserCapability {
+            id: "linux-network",
+            name: "Linux network records",
+            artifacts: &[
+                "ufw.log",
+                "proc/net/tcp",
+                "proc/net/tcp6",
+                "proc/net/udp",
+                "proc/net/udp6",
+                "etc/hosts",
+                "etc/resolv.conf",
+            ],
+        },
+        ParserCapability {
+            id: "linux-sessions",
+            name: "Linux login records",
+            artifacts: &["wtmp", "btmp", "utmp", "lastlog"],
+        },
+        ParserCapability {
+            id: "linux-processes",
+            name: "Linux process snapshot",
+            artifacts: &[
+                "proc/PID/status",
+                "proc/PID/stat",
+                "proc/PID/cgroup",
+                "proc/PID/fd",
+                "proc/net",
+            ],
+        },
+        ParserCapability {
+            id: "linux-container",
+            name: "Docker configuration",
+            artifacts: &["config.v2.json", "hostconfig.json", "docker-inspect.json"],
+        },
+        ParserCapability {
+            id: "linux-container-log",
+            name: "Container logs",
+            artifacts: &[
+                "Docker JSON and local logs",
+                "Kubernetes CRI logs",
+                "Podman ctr.log",
+            ],
+        },
+        ParserCapability {
+            id: "linux-persistence",
+            name: "Linux startup and modules",
+            artifacts: &[
+                "ld.so.preload",
+                "modules-load.d",
+                "etc/modules",
+                "proc/modules",
+                "autostart/*.desktop",
+            ],
+        },
+        ParserCapability {
+            id: "linux-access",
+            name: "Linux access and startup",
+            artifacts: &[
+                "authorized_keys",
+                "sudoers",
+                "sudoers.d",
+                ".bashrc",
+                ".profile",
+                ".zshrc",
+                "profile.d",
+            ],
+        },
+        ParserCapability {
+            id: "linux-files",
+            name: "Linux recent files and Trash",
+            artifacts: &["recently-used.xbel", ".trashinfo"],
+        },
+        ParserCapability {
+            id: "linux-audit",
+            name: "Linux audit events",
+            artifacts: &["audit.log", "audit.log.1", "audit.log.gz"],
+        },
+        ParserCapability {
+            id: "linux-auth",
+            name: "Linux SSH and sudo",
+            artifacts: &["auth.log", "secure", "journal.json", "journal.jsonl"],
+        },
+        ParserCapability {
+            id: "windows-search",
+            name: "Windows Search",
+            artifacts: &["windows.db", "windows.edb"],
+        },
+        ParserCapability {
+            id: "timeline",
+            name: "Windows Timeline",
+            artifacts: &["activitiescache.db"],
+        },
+        ParserCapability {
+            id: "pca",
+            name: "Program Compatibility Assistant",
+            artifacts: &[
+                "pcaapplaunchdic.txt",
+                "pcageneraldb0.txt",
+                "pcageneraldb1.txt",
+            ],
+        },
+        ParserCapability {
+            id: "wer",
+            name: "Windows Error Reporting",
+            artifacts: &["report.wer"],
+        },
+        ParserCapability {
+            id: "wmi",
+            name: "WMI subscriptions",
+            artifacts: &["objects.data"],
+        },
+        ParserCapability {
+            id: "ntfs-log",
+            name: "NTFS transaction log",
+            artifacts: &["$logfile"],
+        },
+        ParserCapability {
+            id: "browser-history",
+            name: "Browser history",
+            artifacts: &["history", "places.sqlite"],
+        },
+        ParserCapability {
+            id: "powershell-history",
+            name: "PowerShell history",
+            artifacts: &["consolehost_history.txt", "psreadline"],
+        },
+        ParserCapability {
+            id: "defender-history",
+            name: "Defender detection history",
+            artifacts: &["Defender DetectionHistory"],
+        },
+        ParserCapability {
+            id: "scheduled-tasks",
+            name: "Scheduled tasks",
+            artifacts: &["task scheduler xml"],
+        },
         ParserCapability {
             id: "evtx",
             name: "Event Logs",
@@ -281,6 +588,8 @@ mod tests {
         assert_eq!(inspect(&dest).state, "ready");
         fs::write(&dest, b"existing").unwrap();
         assert_eq!(inspect(&dest).state, "invalid");
+        assert_eq!(upgrade_previous(&dest).unwrap().state, "invalid");
+        assert!(replace_parser(&dest, RECOVERY, Some(b"changed")).is_err());
         assert!(install_bytes(&dest, b"untrusted").is_err());
         assert_eq!(fs::read(&dest).unwrap(), b"existing");
         let source = dir.path().join("renamed.EXE");

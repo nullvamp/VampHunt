@@ -117,12 +117,374 @@ fn format_count(value: i64) -> String {
     let digits = value.to_string();
     let mut result = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             result.push(',');
         }
         result.push(c);
     }
     result
+}
+
+fn mac_review_html(db:&rusqlite::Connection,id:i64,kind:&str)->Result<String,String>{
+    let Some(c)=crate::mac_recovery::review(db,id,kind).map_err(|e|e.to_string())? else{return Ok(String::new())};
+    Ok(render_mac_review(&c))
+}
+
+fn render_mac_review(c:&crate::mac_recovery::Review)->String{
+    let mut html=format!("<p><strong>{}</strong> &middot; {}</p>",esc(&c.confidence),esc(&c.reason));
+    for action in &c.activity {
+        html.push_str(&format!("<p><strong>{}</strong> &middot; {}<br>{}</p>",
+            esc(action.label),esc(action.confidence),timed_text(&action.time)));
+    }
+    for detail in &c.details {html.push_str(&format!("<p>{}</p>",timed_text(detail)))}
+    for link in &c.links {
+        html.push_str(&format!("<p><strong>{} &middot; event {}</strong><br>{}</p>",esc(&link.role),link.event_id,timed_text(&link.summary)));
+    }
+    html
+}
+
+fn browser_history_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"web_activity")?{return Ok(String::new())}
+    let count=|q|db.query_row(q,[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string());
+    let sources=count("SELECT count(*) FROM web_sources WHERE snapshot IS NOT NULL")?;
+    let warnings=count("SELECT count(*) FROM web_warnings")?;
+    let records=count("SELECT count(*) FROM events WHERE source_table='browser_context'")?;
+    let synced=count("SELECT count(*) FROM web_activity WHERE origin='Synced' AND kind IN ('browser_visit','macos_web_visit')")?;
+    if sources+warnings+records+synced==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Browser evidence review</strong> &middot; Supporting records {}</summary><p>Visits marked as synced &middot; {}. Site references may reflect background activity. Gaps in history cannot establish private browsing.</p>",format_count(records),format_count(synced));
+    if sources>0{
+      let (unique,copies,only):(i64,i64,i64)=db.query_row("WITH items AS (
+         SELECT s.group_root,s.profile,s.account,a.identity,count(*) AS copies,max(s.snapshot IS NULL) AS current,max(s.snapshot IS NOT NULL) AS saved
+         FROM web_sources s JOIN web_activity a ON a.source_id=s.id WHERE s.account IS NOT NULL AND a.identity IS NOT NULL
+         GROUP BY s.group_root,s.profile,s.account,a.identity)
+         SELECT count(*),coalesce(sum(copies-1),0),coalesce(sum(current=0),0) FROM items WHERE saved=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|e|e.to_string())?;
+      html.push_str(&format!("<p><strong>Snapshot sources</strong> {sources} &middot; <strong>Distinct dated visits and downloads in snapshots</strong> {unique} &middot; <strong>Matching copies</strong> {copies} &middot; <strong>Found only in snapshots</strong> {only}</p><p>A missing current match alone cannot establish deletion.</p>"));
+    }
+    if warnings>0{
+      html.push_str(&format!("<p>Browser recovery warnings &middot; {warnings}</p>"));
+      let mut q=db.prepare("SELECT path,detail FROM web_warnings ORDER BY source_id LIMIT 20").map_err(|e|e.to_string())?;
+      let mut rows=q.query([]).map_err(|e|e.to_string())?;
+      while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+        html.push_str(&format!("<p>{}<br><code>{}</code></p>",esc(&r.get::<_,String>(1).map_err(|e|e.to_string())?),esc(&r.get::<_,String>(0).map_err(|e|e.to_string())?)));
+      }
+    }
+    if records>50{html.push_str("<p>Showing up to 50 supporting records. Event explorer has every original entry.</p>")}
+    let mut locations=if has_table(db,"web_locations")?{
+        Some(db.prepare("SELECT coalesce((SELECT locator FROM web_locations WHERE event_id=?1),'')").map_err(|e|e.to_string())?)
+    }else{None};
+    let mut q=db.prepare("SELECT a.event_id,a.kind,a.domain,a.stamp,a.device,s.profile FROM web_activity a JOIN events e ON e.id=a.event_id
+      JOIN web_sources s ON s.id=a.source_id WHERE e.source_table='browser_context' ORDER BY a.confidence='Recovered' DESC,a.event_id LIMIT 50").map_err(|e|e.to_string())?;
+    let mut rows=q.query([]).map_err(|e|e.to_string())?;
+    while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+       let id=r.get::<_,i64>(0).map_err(|e|e.to_string())?;
+       let text=|i|r.get::<_,Option<String>>(i).map(|v|v.unwrap_or_default()).map_err(|e|e.to_string());
+       if let Some(c)=crate::normalize::browser::review(db,id).map_err(|e|e.to_string())?{
+         let caption=match text(1)?.as_str(){
+             "browser_recovered_visit"=>"Earlier visit",
+             "browser_recovered_download"=>"Earlier download",
+             "browser_fragment"=>"Domain in unused space",
+             "browser_tombstone"=>"Safari removal marker",
+             "browser_cookie"=>"Cookie metadata",
+             "browser_cache"=>"Cache entry",
+             "browser_session"=>"Saved tab",
+             "browser_storage"=>"Site storage",
+             "biome_app_focus"=>"Biome app focus",
+             "biome_web_usage"=>"Biome site activity",
+             "biome_device"=>"Biome device",
+             _=>"Site reference",
+         };
+         html.push_str(&format!("<details><summary>Event {id} &middot; {} &middot; {caption} {}</summary><p>{} {}</p><p>{}</p>",esc(&c.confidence),esc(&text(2)?),timed_text(&text(3)?),esc(&text(4)?),esc(&c.reason)));
+         for s in c.details{html.push_str(&format!("<p>{}</p>",esc(&s)))}
+         let mut location=esc(&text(5)?);
+         if let Some(query)=locations.as_mut(){
+            let locator:String=query.query_row([id],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !locator.is_empty(){location.push_str(" &middot; ");location.push_str(&esc(&locator))}
+         }
+         html.push_str(&format!("<code>{location}</code></details>"));
+       }
+    }
+    html.push_str("</details>");Ok(html)
+}
+
+fn app_evidence_html(db:&Connection)->Result<String,String>{
+    if !has_table(db,"mac_apps")? { return Ok(String::new()) }
+    let (total,members,warnings):(i64,i64,i64)=db.query_row(
+        "SELECT count(*),coalesce(sum(kind='macos_app_member'),0),(SELECT count(*) FROM mac_app_issues) FROM mac_apps",
+        [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|e|e.to_string())?;
+    if total+warnings==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Mac installations and permissions</strong> &middot; Records {} &middot; Package files {}</summary><p>Permission times show the last record change. A package listing or policy scan alone cannot establish execution. See Event explorer for all rows and file lists.</p>",format_count(total-members),format_count(members));
+    if warnings>0{
+        html.push_str(&format!("<p>Parser warnings &middot; {warnings}</p>"));
+        let mut q=db.prepare("SELECT path,issue FROM mac_app_issues ORDER BY path LIMIT 20").map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            html.push_str(&format!("<p>{}<br><code>{}</code></p>",esc(&r.get::<_,String>(1).map_err(|e|e.to_string())?),esc(&r.get::<_,String>(0).map_err(|e|e.to_string())?)));
+        }
+    }
+    for (label,kinds) in [
+        ("Installation history and installer results","'macos_app_install','macos_app_installer','macos_app_receipt'"),
+        ("Application bundles and privacy decisions","'macos_app_permission','macos_app_bundle'"),
+        ("Gatekeeper","'macos_app_assessment','macos_app_scan','macos_app_reject','macos_app_provenance'"),
+        ("XProtect","'macos_app_xprotect_behavior','macos_app_xprotect_signature','macos_app_remediator'"),
+    ]{
+        let mut q=db.prepare(&format!("SELECT a.event_id,a.kind,e.summary,a.stamp,a.account,a.target,a.locator,a.filename,a.team,a.cdhash,a.path,a.state
+            FROM mac_apps a JOIN events e ON a.event_id=e.id WHERE a.kind IN ({kinds})
+            ORDER BY a.kind IN ('macos_app_reject','macos_app_xprotect_signature') DESC,a.stamp DESC,a.event_id LIMIT 26")).map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        let mut seen=0;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            if seen==0{html.push_str(&format!("<h4>{label}</h4>"))}
+            if seen==25{html.push_str("<p>Showing 25 records. Open Event explorer for the remaining entries.</p>");break}
+            seen+=1;
+            let id:i64=r.get(0).map_err(|e|e.to_string())?;
+            let field=|i|r.get::<_,Option<String>>(i).map(|v|v.unwrap_or_default()).map_err(|e|e.to_string());
+            let stamp=field(3)?;
+            let date=if stamp.is_empty(){"Time unknown".into()}else{timed_text(&stamp)};
+            let mut title=field(2)?;
+            for i in [10,11]{
+                let v=field(i)?;
+                if !v.is_empty()&&!title.contains(&v){title.push_str(" - ");title.push_str(&v)}
+            }
+            html.push_str(&format!("<details><summary>{date} &middot; {}</summary><p>Event {id}",esc(&title)));
+            for (i,caption) in [(4,"Account"),(5,"Target"),(8,"Team ID"),(9,"Code directory hash")]{
+                let v=field(i)?;
+                if !v.is_empty(){html.push_str(&format!(" &middot; {caption} {}",esc(&v)))}
+            }
+            html.push_str(&format!("</p>{}<code>{} &middot; {}</code></details>",mac_review_html(db,id,&field(1)?)?,esc(&field(7)?),esc(&field(6)?)));
+        }
+    }
+    html.push_str("</details>");
+    Ok(html)
+}
+
+fn mac_files_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"mac_files")?{return Ok(String::new())}
+    let total:i64=db.query_row("SELECT count(*) FROM mac_files",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if total==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Mac file activity and Trash</strong> &middot; {} records</summary><p>Open a record to inspect its source and related paths. Search text and download origins stay in Event explorer.</p>",format_count(total));
+    for (heading,kinds) in [
+        ("Incomplete sources","'macos_files_warning'"),
+        ("Files in Trash and retained Put Back records","'macos_files_trash','macos_files_putback'"),
+        ("Recent documents, applications and servers","'macos_files_recent','macos_files_application','macos_files_server'"),
+        ("Finder folders, favorites and file dialogs","'macos_files_folder','macos_files_favorite','macos_files_place'"),
+        ("Finder searches and Spotlight shortcuts","'macos_files_search','macos_files_shortcut'"),
+        ("Spotlight index and app metadata","'macos_files_index','macos_files_core'"),
+    ]{
+        let mut q=db.prepare(&format!("SELECT a.event_id,a.kind,e.summary,a.stamp,a.filename,a.locator,
+          a.account,a.basis,a.file_id,CAST(a.size AS TEXT)
+          FROM mac_files a JOIN events e ON a.event_id=e.id WHERE a.kind IN ({kinds}) ORDER BY a.stamp DESC,a.event_id LIMIT 26")).map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        let mut seen=0;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            if seen==0{html.push_str(&format!("<h4>{heading}</h4>"))}
+            if seen==25{html.push_str("<p>Showing 25 records. Open Event explorer for the remaining entries.</p>");break}
+            seen+=1;
+            let id:i64=r.get(0).map_err(|e|e.to_string())?;
+            let field=|i|r.get::<_,Option<String>>(i).map(|v|v.unwrap_or_default()).map_err(|e|e.to_string());
+            let stamp=field(3)?;
+            let review=crate::mac_files::review(db,id).map_err(|e|e.to_string())?;
+            let date=if !stamp.is_empty(){timed_text(&stamp)}
+                else if let Some(action)=review.as_ref().and_then(|c|c.activity.iter().find(|a|a.confidence!="Unknown")){
+                    format!("{} &middot; {} &middot; {}",esc(action.label),esc(action.confidence),timed_text(&action.time))
+                } else {"Time unknown".into()};
+            html.push_str(&format!("<details><summary>{date} &middot; {}</summary><p>Event {id}",esc(&field(2)?)));
+            for (i,title) in [(6,"Account"),(7,"Time source"),(8,"File ID"),(9,"Bytes")]{
+                let value=field(i)?;
+                if !value.is_empty(){html.push_str(&format!(" &middot; {title} {}",esc(&value)))}
+            }
+            html.push_str(&format!("</p>{}<code>{} &middot; {}</code></details>",review.as_ref().map(render_mac_review).unwrap_or_default(),esc(&field(4)?),esc(&field(5)?)));
+        }
+    }
+    html.push_str("</details>");
+    Ok(html)
+}
+
+fn mac_network_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"mac_network")?{return Ok(String::new())}
+    let total:i64=db.query_row("SELECT count(*) FROM mac_network",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if total==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Mac networks and external devices</strong> &middot; {} records</summary>",format_count(total));
+    for (heading,kinds) in [
+        ("Wi-Fi joins and DHCP leases","'macos_net_join','macos_net_lease'"),
+        ("Saved networks, access points and interfaces","'macos_net_saved','macos_net_ap','macos_net_discovery','macos_net_interface'"),
+        ("Network usage","'macos_net_usage','macos_net_attachment','macos_net_process'"),
+        ("USB and storage inventory","'macos_net_volume','macos_net_usb'"),
+        ("Device and volume activity","'macos_net_mass_storage','macos_net_mount','macos_net_unmount','macos_net_fs_mount','macos_net_fs_unmount'"),
+    ]{
+        let mut q=db.prepare(&format!("SELECT a.event_id,a.kind,e.summary,a.stamp,a.filename,a.locator,
+          a.interface,a.router,a.volume_uuid,a.vendor,a.product,a.since_utc,CAST(a.bytes_in AS TEXT),a.hardware
+          FROM mac_network a JOIN events e ON a.event_id=e.id WHERE a.kind IN ({kinds}) ORDER BY a.stamp DESC,a.event_id LIMIT 26")).map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        let mut seen=0;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            if seen==0{html.push_str(&format!("<h4>{heading}</h4>"))}
+            if seen==25{html.push_str("<p>Showing 25 records. Open Event explorer for the remaining entries.</p>");break}
+            seen+=1;
+            let id:i64=r.get(0).map_err(|e|e.to_string())?;
+            let field=|i|r.get::<_,Option<String>>(i).map(|v|v.unwrap_or_default()).map_err(|e|e.to_string());
+            let stamp=field(3)?;
+            let date=if stamp.is_empty(){"Time unknown".into()}else{timed_text(&stamp)};
+            html.push_str(&format!("<details><summary>{date} &middot; {}</summary><p>Event {id}",esc(&field(2)?)));
+            for (i,title) in [(6,"Interface"),(7,"Router"),(8,"Volume UUID"),(9,"Vendor"),(10,"Product"),(11,"Counter start"),(12,"Bytes received"),(13,"Hardware address")]{
+                let value=field(i)?;
+                if !value.is_empty(){html.push_str(&format!(" &middot; {title} {}",if i==11{timed_text(&value)}else{esc(&value)}))}
+            }
+            html.push_str(&format!("</p>{}<code>{} &middot; {}</code></details>",mac_review_html(db,id,&field(1)?)?,esc(&field(4)?),esc(&field(5)?)));
+        }
+    }
+    html.push_str("</details>");
+    Ok(html)
+}
+
+fn mac_access_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"mac_access")? {return Ok(String::new())}
+    let total:i64=db.query_row("SELECT count(*) FROM mac_access",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if total==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Mac Terminal and remote access</strong> &middot; {} records</summary><p>Saved commands can appear in more than one history file. Open the source in Event explorer for command arguments. Access settings alone cannot establish a login.</p>",format_count(total));
+    for (label,kinds) in [
+        ("SSH and Screen Sharing authentication","'macos_access_ssh_ok','macos_access_screen_ok','macos_access_ssh_failed','macos_access_screen_failed'"),
+        ("Sudo requests and policy","'macos_access_sudo','macos_access_denied','macos_access_grant'"),
+        ("SSH keys, hosts and server settings","'macos_access_key','macos_access_host','macos_access_sshd'"),
+        ("Shell startup and Terminal sessions","'macos_access_startup','macos_access_session'"),
+        ("Saved commands","'macos_access_history'"),
+    ]{
+        let mut q=db.prepare(&format!("SELECT a.event_id,a.kind,e.summary,a.stamp,a.filename,a.locator,a.port,a.session FROM mac_access a JOIN events e ON a.event_id=e.id
+        WHERE a.kind IN ({kinds}) ORDER BY a.kind IN ('macos_access_ssh_ok','macos_access_screen_ok') DESC,a.stamp DESC,a.event_id LIMIT 26")).map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        let mut seen=0;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            if seen==0{html.push_str(&format!("<h4>{label}</h4>"))}
+            if seen==25{html.push_str("<p>Showing 25 records. Open Event explorer for the remaining entries.</p>");break}
+            seen+=1;
+            let id:i64=r.get(0).map_err(|e|e.to_string())?;
+            let field=|i|r.get::<_,Option<String>>(i).map(|v|v.unwrap_or_default()).map_err(|e|e.to_string());
+            let stamp=field(3)?;
+            let date=if stamp.is_empty(){"Time unknown".into()}else{timed_text(&stamp)};
+            html.push_str(&format!("<details><summary>{date} &middot; {}</summary><p>Event {id}",esc(&field(2)?)));
+            if let Some(port)=r.get::<_,Option<i64>>(6).map_err(|e|e.to_string())?{
+                html.push_str(&format!(" &middot; Port {port}"))
+            }
+            if !field(7)?.is_empty(){html.push_str(&format!(" &middot; Session {}",esc(&field(7)?)))}
+            html.push_str(&format!("</p>{}<code>{} &middot; {}</code></details>",mac_review_html(db,id,&field(1)?)?,esc(&field(4)?),esc(&field(5)?)));
+        }
+    }
+    html.push_str("</details>");
+    Ok(html)
+}
+
+fn mac_web_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"mac_web_index")? {return Ok(String::new())}
+    let count=|sql| db.query_row(sql,[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string());
+    let visits=if has_table(db,"web_sources")?{
+        count("SELECT count(*) FROM macos_index m JOIN events e ON e.id=m.event_id LEFT JOIN web_sources s ON s.source=e.source_database WHERE m.kind='macos_web_visit' AND s.snapshot IS NULL")?
+    }else{count("SELECT count(*) FROM macos_index WHERE kind='macos_web_visit'")?};
+    let records=count("SELECT count(*) FROM mac_web_index")?;
+    if visits+records==0{return Ok(String::new())}
+    let mut html=format!("<details class=\"linux-context\"><summary><strong>Mac browser and app activity</strong> &middot; {visits} visits</summary><p>{records} download, quarantine and app records. A download or quarantine entry alone cannot establish execution. Open Event explorer for complete URLs and visit history.</p>");
+    if records>50{html.push_str("<p>Showing up to 50 entries, with downloads first.</p>")}
+    let mut q=db.prepare("SELECT event_id,kind,account,coalesce(target,agent,bundle,browser),coalesce(started,ended),source_path,locator,browser,profile,device,ended
+        FROM mac_web_index ORDER BY kind='macos_web_download' DESC,kind='macos_web_quarantine' DESC,event_id LIMIT 50").map_err(|e|e.to_string())?;
+    let mut rows=q.query([]).map_err(|e|e.to_string())?;
+    while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+        let id=r.get::<_,i64>(0).map_err(|e|e.to_string())?;
+        let kind=r.get::<_,String>(1).map_err(|e|e.to_string())?;
+        let field=|i|r.get::<_,Option<String>>(i).map(|v|esc(v.as_deref().unwrap_or(""))).map_err(|e|e.to_string());
+        let caption=esc(&kind.trim_start_matches("macos_web_").replace('_'," "));
+        html.push_str(&format!("<details><summary>Event {id} &middot; {caption} &middot; {}</summary>",field(3)?));
+        let context=[field(2)?,field(7)?,field(8)?,field(9)?].into_iter().filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" &middot; ");
+        let start=field(4)?;
+        let finish=field(10)?;
+        let times=if finish.is_empty()||start==finish{start}else{format!("{start} to {finish}")};
+        html.push_str(&format!("<p>{context}</p><p>{}</p>{}<code>{} &middot; {}</code></details>",timed_text(&times),mac_review_html(db,id,&kind)?,field(5)?,field(6)?));
+    }
+    html.push_str("</details>");
+    Ok(html)
+}
+
+fn mac_startup_html(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"macos_index")? {return Ok(String::new())}
+    let indexed=has_table(db,"mac_startup_index")?;
+    let source=if indexed {"SELECT event_id,source_path,locator FROM mac_startup_index UNION ALL "}else{""};
+    let sql=format!("WITH records AS ({source} SELECT m.event_id AS event_id,NULL AS source_path,NULL AS locator FROM macos_index m JOIN events h ON h.id=m.event_id WHERE m.kind IN ('macos_login_hook','macos_logout_hook') AND h.parser='macos-system')
+        SELECT e.id,e.event_type,e.summary,e.user,e.host,r.source_path,r.locator,e.source_database,e.source_row_id,count(*) OVER ()
+        FROM records r JOIN events e ON e.id=r.event_id ORDER BY e.id LIMIT 50");
+    let mut s=db.prepare(&sql).map_err(|e|e.to_string())?;
+    let mut rows=s.query([]).map_err(|e|e.to_string())?;
+    let mut html=String::new();
+    while let Some(row)=rows.next().map_err(|e|e.to_string())? {
+        let field=|i|row.get::<_,Option<String>>(i).map(|v|esc(v.as_deref().unwrap_or(""))).map_err(|e|e.to_string());
+        let id=row.get::<_,i64>(0).map_err(|e|e.to_string())?;
+        let kind=row.get::<_,String>(1).map_err(|e|e.to_string())?;
+        if html.is_empty(){
+            let count=row.get::<_,i64>(9).map_err(|e|e.to_string())?;
+            html=format!("<details class=\"linux-context\"><summary><strong>Mac startup and login items</strong> &middot; {count}</summary><p>A confirmed launch requires a launchd record and a matching child process on the same Mac and boot. A saved setting or file change alone cannot establish execution.</p>");
+            if count>50 {html.push_str("<p>Showing the first 50 records. Open Event explorer for the full list.</p>")}
+        }
+        html.push_str(&format!("<details><summary>Event {id} &middot; {}</summary>",field(2)?));
+        let identity=[field(4)?,field(3)?].into_iter().filter(|x|!x.is_empty()).collect::<Vec<_>>().join(" &middot; ");
+        if !identity.is_empty(){html.push_str(&format!("<p>{identity}</p>"))}
+        html.push_str(&mac_review_html(db,id,&kind)?);
+        html.push_str(&format!("<code>{} {}</code><br><code>{} &middot; row {}</code></details>",field(5)?,field(6)?,field(7)?,field(8)?));
+    }
+    if !html.is_empty(){html.push_str("</details>")}
+    if indexed {
+        let count=db.query_row("SELECT count(*) FROM mac_startup_issues",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?;
+        if count>0{html.push_str(&format!("<p>Unreadable startup files &middot; {count}. See Parser jobs for details.</p>"))}
+    }
+    Ok(html)
+}
+
+fn mac_checks(db:&rusqlite::Connection)->Result<String,String>{
+    if !has_table(db,"mac_log_review")? {return Ok(String::new())}
+    let counts=db.query_row("SELECT
+        (SELECT count(*) FROM mac_log_review WHERE estimate IS NOT NULL),
+        (SELECT count(*) FROM mac_log_review WHERE donor IS NOT NULL),
+        (SELECT count(*) FROM mac_log_review WHERE basis='Matching boot clock from collection'),
+        (SELECT count(*) FROM mac_log_check WHERE confidence='Corroborated'),
+        (SELECT count(*) FROM mac_file_context WHERE confidence='Corroborated'),
+        (SELECT count(*) FROM mac_observations WHERE kind LIKE 'macos_file_%')",[],|r|
+        Ok([r.get::<_,i64>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?])).map_err(|e|e.to_string())?;
+    let mut html=String::from("<details class=\"linux-context\"><summary><strong>Mac evidence checks</strong></summary><p>");
+    for (label,n) in ["Header estimates","Messages recovered from other traces","Entries with matching collection clocks",
+        "Times checked against exports","Corroborated file changes","Audit paths checked"].into_iter().zip(counts){
+        html.push_str(&format!("{label} &middot; {}<br>",format_count(n)));
+    }
+    html.push_str("</p><p>Estimated times stay outside the verified timeline. A linked audit time or account belongs to the audit operation. The filesystem journal records the change in sequence.</p>");
+    if has_table(db,"macos_index")? {
+        let mut q=db.prepare("SELECT m.event_id,m.kind,e.summary FROM macos_index m JOIN events e ON e.id=m.event_id
+            WHERE m.kind IN ('macos_file_rename','macos_file_unlink','macos_file_rmdir')
+            AND EXISTS(SELECT 1 FROM mac_observations o WHERE o.event_id=m.event_id AND o.outcome=0
+                AND (o.path GLOB 'Users/*/.Trash/*' OR o.path GLOB 'private/var/root/.Trash/*'
+                OR o.path GLOB '.Trashes/*/*' OR o.path GLOB 'Volumes/*/.Trashes/*/*')) LIMIT 26")
+            .map_err(|e|e.to_string())?;
+        let mut rows=q.query([]).map_err(|e|e.to_string())?;
+        let mut shown=0;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())? {
+            let id:i64=r.get(0).map_err(|e|e.to_string())?;
+            let kind:String=r.get(1).map_err(|e|e.to_string())?;
+            let Some(review)=crate::mac_recovery::review(db,id,&kind).map_err(|e|e.to_string())? else{continue};
+            let Some(action)=review.activity.first() else{continue};
+            if shown==0 {html.push_str("<h4>Trash operations in the audit trail</h4>");}
+            if shown==25 {html.push_str("<p>Showing 25 operations. Open Event explorer for the remaining records.</p>");break;}
+            shown+=1;
+            let summary:String=r.get(2).map_err(|e|e.to_string())?;
+            html.push_str(&format!("<details><summary>{} &middot; {} &middot; event {id}</summary><code>{}</code>{}</details>",
+                timed_text(&action.time),esc(action.label),esc(&summary),render_mac_review(&review)));
+        }
+    }
+    let mut s=db.prepare("SELECT e.id,e.event_type,e.path,substr(e.summary,1,180),e.source_row_id,e.source_database FROM (
+        SELECT event_id FROM mac_file_context UNION SELECT event_id FROM mac_log_review WHERE donor IS NOT NULL OR estimate IS NOT NULL OR basis LIKE 'Conflicting%'
+        UNION SELECT event_id FROM mac_log_check
+        ) c JOIN events e ON e.id=c.event_id ORDER BY CASE WHEN e.event_type='macos_fsevent' THEN 0 ELSE 1 END,e.id LIMIT 21").map_err(|e|e.to_string())?;
+    let mut items=s.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(|e|e.to_string())?;
+    for (i,row) in items.by_ref().enumerate(){
+        if i>=20 {html.push_str("<p>Showing the first 20 checks. Open Event explorer to review all records.</p>");break}
+        let (id,kind,path,summary,rowid,database)=row.map_err(|e|e.to_string())?;
+        html.push_str(&format!("<details><summary>Event {} &middot; {}</summary>{}<code>{} &middot; row {}</code></details>",
+            id,esc(path.as_deref().unwrap_or(&summary)),mac_review_html(db,id,&kind)?,esc(&database),esc(&rowid)));
+    }
+    html.push_str("</details>");
+    Ok(html)
 }
 
 fn match_fields(parsed: Option<&crate::match_details::Details>, target: &str) -> String {
@@ -584,6 +946,58 @@ pub fn generate_html_report(
     )
 }
 
+pub(crate) fn disk_imports(case: &Path) -> String {
+    let mut html = String::new();
+    for image in crate::disk_image::summaries(case) {
+        html.push_str(&format!(
+            "<details class=\"linux-context\" open><summary><strong>Disk image</strong> / {} / {} / {} files</summary>\
+             <p><code>{}</code><br>Imported {} &middot; {} bytes across source files<br>\
+             Selected file SHA-256 <code>{}</code></p>",
+            esc(&image.format), esc(&image.layout), format_count(image.files as i64),
+            esc(&image.source), report_time(&image.imported_utc), format_count(image.source_bytes as i64), esc(&image.sha256)
+        ));
+        if image.artifacts_only {html.push_str(&format!("<p>Compact import &middot; {} files left on the original image.</p>",format_count(image.deferred_files as i64)));}
+        if let Some(check) = &image.verification {
+            let status = if check.embedded_match == Some(true) { "Acquisition hashes matched" } else { "No acquisition hash stored" };
+            html.push_str(&format!("<p>{status}<br>Media SHA-256 <code>{}</code></p>", esc(&check.media_sha256)));
+            if check.acquisition_errors > 0 {
+                html.push_str(&format!("<p><strong>{} sectors unreadable at acquisition</strong></p>", check.acquisition_errors));
+            }
+        }
+        if image.parts.len() > 1 {
+            html.push_str(&format!("<details><summary>{} source files and hashes</summary><ul>", image.parts.len()));
+            for part in &image.parts {
+                html.push_str(&format!("<li>{} &middot; <code>{}</code> &middot; {} bytes<br>SHA-256 <code>{}</code></li>",
+                    esc(&part.role), esc(&part.name), format_count(part.bytes as i64), esc(&part.sha256)));
+            }
+            html.push_str("</ul></details>");
+        }
+        html.push_str("<ul>");
+        for v in &image.volumes {
+            let mut result = v.issue.as_ref().map(|s| esc(s)).unwrap_or_else(|| format!(
+                "{} files extracted, {} entries skipped", format_count(v.files as i64), format_count(v.skipped as i64)
+            ));
+            if let Some(label)=&v.label {
+                result=format!("<bdi>{}</bdi> &middot; {}",esc(label),result);
+            }
+            let coverage=&v.recovery;
+            if coverage.requested.deleted {
+                result.push_str(&format!("<br>Deleted files recovered &middot; {} &middot; Metadata only &middot; {}", format_count(coverage.deleted_files as i64),format_count(coverage.metadata_only as i64)));
+            }
+            if coverage.requested.unallocated {
+                result.push_str(&format!("<br>Unallocated space &middot; {} bytes in {} scan files &middot; {} files found by signature",format_count(coverage.free_bytes as i64),format_count(coverage.chunks as i64),format_count(coverage.carved as i64)));
+            }
+            for warning in &coverage.warnings {result.push_str(&format!("<br><strong>{}</strong>",esc(warning)));}
+            html.push_str(&format!(
+                "<li><code>{}/{}</code> &middot; {} &middot; byte offset {} &middot; {}</li>",
+                esc(&image.directory), esc(&v.folder), esc(&v.filesystem), v.offset, result
+            ));
+        }
+        html.push_str("</ul><p>The case audit folder lists file hashes, source locations and skipped entries. Recovered files may be incomplete. The same bytes can appear in a recovered file and in free space.</p></details>");
+    }
+    html
+}
+
 fn write_report(
     mut db: Connection,
     reports: &Path,
@@ -593,6 +1007,98 @@ fn write_report(
     selected_lead_levels: Option<Vec<String>>,
 ) -> Result<String, String> {
     let db = db.transaction().map_err(|e| e.to_string())?;
+    let mut recovery_notes=reports.parent().map(disk_imports).unwrap_or_default();
+    if has_table(&db,"linux_context")?{
+        let mut query=db.prepare("SELECT summary,sum(corrected) FROM linux_context GROUP BY digest,summary ORDER BY summary").map_err(|e|e.to_string())?;
+        let rows=query.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
+        for row in rows{
+            let (s,count)=row.map_err(|e|e.to_string())?;
+            let info:crate::linux_context::Summary=serde_json::from_str(&s).map_err(|e|e.to_string())?;
+            let order=match info.byte_order.as_deref(){Some("big")=>"Big-endian",Some("little")=>"Little-endian",_=>"Unresolved"};
+            let folder=if info.root.is_empty(){"Collection root"}else{&info.root};
+            recovery_notes.push_str(&format!("<details class=\"linux-context\"><summary><strong>Linux evidence</strong> / {} / {} / {} additional UTC timestamps</summary><p>Time zone or offset &middot; {} ({})<br>Byte order &middot; {} ({})<br>Matching records &middot; {}</p><ul>",
+                esc(folder),esc(info.host.as_deref().unwrap_or("Host unknown")),format_count(count),esc(info.timezone.as_deref().unwrap_or("Unresolved")),esc(&info.time_status),order,esc(&info.order_status),info.matches));
+            for item in info.time_checks.iter().chain(info.order_checks.iter()).chain(info.warnings.iter()){
+                recovery_notes.push_str(&format!("<li>{}</li>",esc(item)));
+            }
+            recovery_notes.push_str(&format!("</ul><code>Assessment SHA-256 &middot; {}</code></details>",esc(&info.digest)));
+        }
+    }
+    if has_table(&db,"macos_index")?{
+        let mut query=db.prepare("SELECT m.scope,group_concat(DISTINCT m.host),
+            group_concat(DISTINCT CASE WHEN m.kind='macos_version' THEN e.summary END),
+            count(DISTINCT CASE WHEN m.kind='macos_account' THEN m.account END),
+            sum(m.kind='macos_session'),sum(m.code>100),sum(m.kind='macos_failed_login')
+            FROM macos_index m JOIN events e ON m.event_id=e.id WHERE e.source_table='macos_records' GROUP BY m.scope ORDER BY m.scope")
+            .map_err(|e|e.to_string())?;
+        let mut rows=query.query([]).map_err(|e|e.to_string())?;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            let scope=r.get::<_,String>(0).map_err(|e|e.to_string())?;
+            let host=r.get::<_,Option<String>>(1).map_err(|e|e.to_string())?.unwrap_or_else(||"Host unknown".into());
+            let os=r.get::<_,Option<String>>(2).map_err(|e|e.to_string())?.unwrap_or_else(||"Version unknown".into());
+            let count=|i|r.get::<_,Option<i64>>(i).map(|n|format_count(n.unwrap_or(0))).map_err(|e|e.to_string());
+            recovery_notes.push_str(&format!("<details class=\"linux-context\"><summary><strong>macOS evidence</strong> / {} / {}</summary><p>Local accounts &middot; {}<br>Recorded user sessions &middot; {}<br>Audit records for logins, logouts and authentication &middot; {}<br>Last failed login timestamps in account policies &middot; {}</p><p>Session records show a snapshot. Account policies retain selected timestamps. Login history depends on the audit files collected.</p><code>{}</code></details>",
+                esc(&host),esc(&os),count(3)?,count(4)?,count(5)?,count(6)?,esc(&crate::paths::readable(&scope))));
+        }
+    }
+    recovery_notes.push_str(&mac_checks(&db)?);
+    recovery_notes.push_str(&mac_startup_html(&db)?);
+    recovery_notes.push_str(&mac_access_html(&db)?);
+    recovery_notes.push_str(&mac_network_html(&db)?);
+    recovery_notes.push_str(&mac_files_html(&db)?);
+    recovery_notes.push_str(&app_evidence_html(&db)?);
+    recovery_notes.push_str(&mac_web_html(&db)?);
+    recovery_notes.push_str(&browser_history_html(&db)?);
+    if has_table(&db,"mac_activity_coverage")?{
+        let mut query=db.prepare("SELECT scope,parser,count(*),sum(records),sum(undated),sum(unresolved),sum(warnings)
+            FROM mac_activity_coverage GROUP BY scope,parser ORDER BY scope,parser").map_err(|e|e.to_string())?;
+        let mut rows=query.query([]).map_err(|e|e.to_string())?;
+        while let Some(r)=rows.next().map_err(|e|e.to_string())?{
+            let scope=r.get::<_,String>(0).map_err(|e|e.to_string())?;
+            let parser=r.get::<_,String>(1).map_err(|e|e.to_string())?;
+            let count=|i|r.get::<_,i64>(i).map(format_count).map_err(|e|e.to_string());
+            let (label,detail)=if parser=="macos-fsevents"{
+                ("Mac filesystem activity","FSEvents records changes in sequence. A record alone provides no event time, responsible process or user.".to_owned())
+            }else{
+                ("Mac Unified Logs",format!("Without UTC &middot; {}<br>Unresolved messages &middot; {}<br>Entries without a reliable clock remain undated.",count(4)?,count(5)?))
+            };
+            recovery_notes.push_str(&format!("<details class=\"linux-context\"><summary><strong>{label}</strong> / {} records / {} warnings</summary><p>Source files &middot; {}<br>{detail}</p><code>{}</code>",count(3)?,count(6)?,count(2)?,esc(&scope)));
+            let mut notes=db.prepare("SELECT source_path,details FROM mac_activity_coverage
+                WHERE scope=?1 AND parser=?2 AND warnings>0 ORDER BY source_path LIMIT 20").map_err(|e|e.to_string())?;
+            let mut notes=notes.query([&scope,&parser]).map_err(|e|e.to_string())?;
+            while let Some(n)=notes.next().map_err(|e|e.to_string())?{
+                let file=n.get::<_,String>(0).map_err(|e|e.to_string())?;
+                let detail=n.get::<_,String>(1).map_err(|e|e.to_string())?;
+                recovery_notes.push_str(&format!("<p><code>{}</code><br>{}</p>",esc(&file),esc(&detail)));
+            }
+            recovery_notes.push_str("</details>");
+        }
+    }
+    if has_table(&db,"container_recovery")?{
+        let mut query=db.prepare("SELECT file,incomplete,skipped,damaged_tail,undated,assembled,unmatched
+            FROM container_recovery ORDER BY file").map_err(|e|e.to_string())?;
+        let mut rows=query.query([]).map_err(|e|e.to_string())?;
+        let mut notes=String::new();
+        while let Some(r)=rows.next().map_err(|e|e.to_string())? {
+            let file=r.get::<_,String>(0).map_err(|e|e.to_string())?;
+            let mut messages=Vec::new();
+            for (i,label) in ["incomplete records","skipped records","damaged export tail","unknown timestamps","reassembled messages","unjoined fragments"].iter().enumerate(){
+                let n=r.get::<_,i64>(i+1).map_err(|e|e.to_string())?;
+                if n>0{messages.push(format!("{label} ({})",format_count(n)));}
+            }
+            notes.push_str(&format!("<li><code>{}</code><br>{}</li>",esc(&crate::paths::readable(&file)),messages.join(", ")));
+        }
+        if !notes.is_empty(){recovery_notes.push_str(&format!("<details class=\"linux-context\"><summary><strong>Container recovery</strong></summary><p>View the source records in Event explorer to check the original lines. Unknown times remain blank.</p><ul>{notes}</ul></details>"));}
+    }
+    if has_table(&db,"journal_recovery")?{
+        let mut query=db.prepare("SELECT source_path,recovered,expected FROM journal_recovery ORDER BY source_path").map_err(|e|e.to_string())?;
+        let rows=query.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).map_err(|e|e.to_string())?;
+        for row in rows {
+            let (name,count,expected)=row.map_err(|e|e.to_string())?;
+            recovery_notes.push_str(&format!("<p><strong>Damaged journal</strong> · Recovered {} entries. The header reports {}. Some events may be missing.<br><code>{}</code></p>",
+                format_count(count),esc(&expected),esc(&crate::paths::readable(&name))));
+        }
+    }
     let events: i64 = db
         .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -626,7 +1132,7 @@ fn write_report(
             }
             finding_count += 1;
             count_severity(&mut finding_severities, &severity);
-            let mut evidence=db.prepare("SELECT e.timestamp_utc,e.summary,coalesce(e.host,''),coalesce(e.user,''),coalesce(e.process,''),coalesce(e.path,''),e.source_database,e.source_table,e.source_row_id FROM events e JOIN finding_events fe ON fe.event_id=e.id WHERE fe.finding_id=?1 ORDER BY e.timestamp_utc").map_err(|e|e.to_string())?;
+            let mut evidence=db.prepare("SELECT e.timestamp_utc,e.summary,coalesce(e.host,''),coalesce(e.user,''),coalesce(e.process,''),coalesce(e.path,''),e.source_database,e.source_table,e.source_row_id,e.id,e.event_type FROM events e JOIN finding_events fe ON fe.event_id=e.id WHERE fe.finding_id=?1 ORDER BY e.timestamp_utc").map_err(|e|e.to_string())?;
             let items = evidence
                 .query_map([id], |r| {
                     Ok((
@@ -638,20 +1144,20 @@ fn write_report(
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, String>(7)?,
-                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(8)?,r.get::<_,i64>(9)?,r.get::<_,String>(10)?,
                     ))
                 })
                 .map_err(|e| e.to_string())?;
             let mut evidence_body = String::new();
             let mut evidence_count = 0_usize;
             for item in items {
-                let (time, summary, host, user, process, path, database, table, row) =
+                let (time, summary, host, user, process, path, database, table, row,event,kind) =
                     item.map_err(|e| e.to_string())?;
                 evidence_count += 1;
                 evidence_body.push_str(&format!(
                     "<tr><td>{}</td><td><strong>{}</strong></td><td>{}</td><td><div class=\"source-ref\"><code>{}</code><span>{} · row {}</span></div></td></tr>",
                     report_time(time.as_deref().unwrap_or("No timestamp")),
-                    timed_text(&summary),
+                    if kind.starts_with("macos_"){format!("{}{}",timed_text(&summary),mac_review_html(&db,event,&kind)?)}else{timed_text(&summary)},
                     event_context(&host, &user, &process, &path),
                     esc(&crate::paths::readable(&database)),
                     esc(&table),
@@ -752,6 +1258,7 @@ fn write_report(
             entities = format_count(entities),
             excluded_findings = excluded_finding_count,
             excluded_leads = excluded_lead_count,
+            recovery_notes=recovery_notes,
         )
         .map_err(|e| e.to_string())?;
         if finding_count == 0 {

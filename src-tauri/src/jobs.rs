@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
@@ -15,7 +15,7 @@ use std::{
 use walkdir::WalkDir;
 
 pub(crate) const APPROVED_VAMPARSER_SHA256: &str =
-    "b7d5922328c312517f0f1515282f69e64be76dd64603b47c789a38247556549d";
+    "36748c1ea19fae0b0901fc1ac545c1e64a9917e18cb3fd10cc0c686b0b83fb76";
 
 static ACTIVE_JOBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CANCELLATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -56,16 +56,53 @@ pub struct ParserJobRecord {
 }
 
 #[derive(Serialize)]
-struct SourceManifestEntry {
-    path: String,
-    size: u64,
-    sha256: String,
+pub(crate) struct SourceManifestEntry {
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
 }
 
 fn allowed_parser(id: &str) -> bool {
     matches!(
         id,
         "evtx"
+            | "linux-auth"
+            | "linux-audit"
+            | "linux-journal"
+            | "linux-packages"
+            | "linux-network"
+            | "linux-files"
+            | "linux-sessions"
+            | "linux-access"
+            | "linux-container"
+            | "linux-container-log"
+            | "linux-persistence"
+            | "linux-processes"
+            | "macos-unified"
+            | "macos-fsevents"
+            | "macos-system"
+            | "macos-accounts"
+            | "macos-logins"
+            | "macos-access"
+            | "macos-network"
+            | "macos-files"
+            | "macos-apps"
+            | "macos-web"
+            | "macos-startup"
+            | "linux-system"
+            | "linux-history"
+            | "linux-cron"
+            | "linux-unit"
+            | "scheduled-tasks"
+            | "powershell-history"
+            | "browser-history"
+            | "defender-history"
+            | "ntfs-log"
+            | "windows-search"
+            | "timeline"
+            | "pca"
+            | "wer"
+            | "wmi"
             | "registry"
             | "amcache"
             | "shimcache"
@@ -90,11 +127,22 @@ fn valid_job_id(value: &str) -> bool {
 
 #[cfg(test)]
 fn generated_job_id() -> String {
+    // Parallel workflow tests can start jobs in the same millisecond.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "job-{}-{}",
-        Utc::now().format("%Y%m%d%H%M%S%3f"),
-        std::process::id()
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+#[test]
+fn test_job_ids_are_unique_within_the_process() {
+    let ids = (0..512).map(|_| generated_job_id()).collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 512);
+    assert!(ids.iter().all(|id| valid_job_id(id)));
 }
 
 fn canonical_descendant(child: &Path, parent: &Path, label: &str) -> Result<PathBuf, String> {
@@ -182,7 +230,11 @@ fn parser_source_file(parser: &str, path: &Path) -> bool {
         .extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase());
     match parser {
+        "macos-files" => true,
         "evtx" => extension.as_deref() == Some("evtx"),
+        "scheduled-tasks" => {
+            crate::evidence::read_header(path).is_ok_and(|b| crate::evidence::task_header(&b))
+        }
         "prefetch" => extension.as_deref() == Some("pf"),
         "lnk" => extension.as_deref() == Some("lnk"),
         "jump-lists" => {
@@ -212,19 +264,143 @@ fn join_output_reader(
         .map_err(|error| format!("Could not read Vamparser {stream_name}: {error}"))
 }
 
+fn recycle_content(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let suffix = name.strip_prefix("$I")?;
+    let other = path.with_file_name(format!("$R{suffix}"));
+    let meta = other.symlink_metadata().ok()?;
+    (meta.is_file() && !meta.is_symlink()).then_some(other)
+}
+
+// Only use a matching volume directory. Different hosts often reuse drive letters.
+fn ntfs_context(file: &Path, root: &Path) -> (String, Option<PathBuf>) {
+    let Some(mut dir) = file.parent().filter(|p| p.starts_with(root)) else {
+        return Default::default();
+    };
+    for part in ["$UsnJrnl", "$Extend"] {
+        if dir != root
+            && dir
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(part))
+        {
+            dir = dir.parent().unwrap_or(root);
+        }
+    }
+    let volume = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic())
+        .map(|s| format!("{}:", s.to_ascii_uppercase()))
+        .unwrap_or_default();
+    let mut candidates = ["$MFT", "MFT"]
+        .map(|n| dir.join(n))
+        .into_iter()
+        .filter(|p| p.exists());
+    let companion = candidates.next().filter(|p| {
+        candidates.next().is_none()
+            && p.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && !m.is_symlink())
+            && fs::File::open(p).is_ok_and(|mut f| {
+                let mut head = [0; 4];
+                f.read_exact(&mut head).is_ok() && head == *b"FILE"
+            })
+    });
+    (volume, companion)
+}
+
+fn file_manifest(
+    file: &Path,
+    root: &Path,
+    parser: &str,
+) -> Result<Vec<SourceManifestEntry>, String> {
+    let mut entries = Vec::new();
+    let mut inputs = vec![file.to_owned()];
+    if parser == "linux-audit" {
+        inputs.extend(crate::evidence::audit_rotations(file)?);
+    } else if parser == "usn" {
+        inputs.extend(ntfs_context(file, root).1);
+    } else if parser == "recycle-bin" {
+        inputs.extend(recycle_content(file));
+    } else {
+        let name = file.file_name().ok_or("Missing input filename")?;
+        inputs.extend(
+            crate::evidence::companion_names(parser, name)
+                .into_iter()
+                .map(|n| file.with_file_name(n)),
+        );
+    }
+    for path in inputs {
+        let meta = match path.symlink_metadata() {
+            Err(e)
+                if path != file
+                    && !matches!(parser, "usn" | "linux-audit")
+                    && e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                continue
+            }
+            other => other.map_err(|e| format!("Cannot inspect evidence. {e}"))?,
+        };
+        if !meta.is_file() || meta.is_symlink() {
+            return Err("Parser input must be a regular file.".into());
+        }
+        let source = canonical_descendant(&path, root, "parser file")?;
+        entries.push(SourceManifestEntry {
+            path: source
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .display()
+                .to_string(),
+            size: meta.len(),
+            sha256: sha256(&source).ok_or("Could not hash a parser input.")?,
+        });
+    }
+    Ok(entries)
+}
+
 fn directory_manifest(
     root: &Path,
     parser: &str,
     job_id: &str,
 ) -> Result<Vec<SourceManifestEntry>, String> {
     let mut paths = Vec::new();
-    for candidate in WalkDir::new(root).follow_links(false) {
+    let depth = if matches!(
+        parser,
+        "macos-fsevents" | "macos-startup" | "macos-apps" | "macos-web" | "browser-history"
+    ) {
+        1
+    } else if matches!(parser, "linux-processes" | "macos-unified") {
+        3
+    } else {
+        usize::MAX
+    };
+    for candidate in WalkDir::new(root).max_depth(depth).follow_links(false) {
         if cancellation_requested(job_id) {
             return Err("Parser job cancelled.".into());
         }
         let candidate = candidate.map_err(|e| format!("Could not inventory parser input: {e}"))?;
-        if !candidate.file_type().is_file() || !parser_source_file(parser, candidate.path()) {
+        if !candidate.file_type().is_file() {
             continue;
+        }
+        let selected = if matches!(
+            parser,
+            "macos-unified"
+                | "macos-fsevents"
+                | "macos-startup"
+                | "macos-apps"
+                | "macos-web"
+                | "browser-history"
+        ) {
+            crate::evidence::mac_activity_input(root, candidate.path(), parser)
+        } else if parser == "linux-processes" {
+            crate::evidence::process_input(root, candidate.path())
+        } else {
+            parser_source_file(parser, candidate.path())
+        };
+        if !selected {
+            continue;
+        }
+        if parser == "recycle-bin" {
+            paths.extend(recycle_content(candidate.path()));
         }
         paths.push(candidate.into_path());
     }
@@ -344,29 +520,64 @@ fn execute_job(
         "hashing",
         "Hashing source evidence",
     )?;
-    let input_sha256 = if prepared.input.is_file() {
-        sha256(&prepared.input)
+    let related_files = if prepared.input.is_file()
+        && (matches!(
+            parser.as_str(),
+            "recycle-bin" | "wmi" | "usn" | "linux-audit" | "macos-files"
+        ) || !crate::evidence::companion_suffixes(&parser).is_empty())
+    {
+        Some(file_manifest(&prepared.input, &prepared.evidence, &parser)?)
     } else {
         None
     };
-    let (input_manifest, input_manifest_sha256, input_files) = if prepared.input.is_dir() {
-        let entries = directory_manifest(&prepared.input, &parser, &job.job_id)?;
-        let bytes = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
-        let manifest = prepared
-            .audit_dir
-            .join(format!("source-{parser}-{stamp}.json"));
-        fs::write(&manifest, &bytes)
-            .map_err(|e| format!("Could not write the source manifest: {e}"))?;
-        let mut digest = Sha256::new();
-        digest.update(&bytes);
-        (
-            Some(crate::paths::display(&manifest)),
-            Some(format!("{:x}", digest.finalize())),
-            entries.len(),
-        )
+    let volume = matches!(parser.as_str(), "mft" | "usn")
+        .then(|| ntfs_context(&prepared.input, &prepared.evidence).0);
+    let companion = related_files
+        .as_ref()
+        .filter(|_| parser == "usn")
+        .and_then(|entries| entries.get(1))
+        .map(|entry| prepared.evidence.join(&entry.path));
+    let rotations: Vec<_> = related_files
+        .iter()
+        .filter(|_| parser == "linux-audit")
+        .flat_map(|entries| entries.iter().skip(1))
+        .map(|entry| prepared.evidence.join(&entry.path))
+        .collect();
+    let input_sha256 = if let Some(entries) = &related_files {
+        entries.first().map(|e| e.sha256.clone())
+    } else if prepared.input.is_file() {
+        Some(sha256(&prepared.input).ok_or("Could not hash the selected input.")?)
     } else {
-        (None, None, 1)
+        None
     };
+    let mut trash_inputs = Vec::new();
+    let (input_manifest, input_manifest_sha256, input_files) =
+        if prepared.input.is_dir() || related_files.is_some() {
+            let entries = if let Some(entries) = related_files {
+                entries
+            } else {
+                directory_manifest(&prepared.input, &parser, &job.job_id)?
+            };
+            let bytes = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
+            let manifest = prepared
+                .audit_dir
+                .join(format!("source-{parser}-{stamp}.json"));
+            fs::write(&manifest, &bytes)
+                .map_err(|e| format!("Could not write the source manifest: {e}"))?;
+            let mut digest = Sha256::new();
+            digest.update(&bytes);
+            let count = entries.len();
+            if parser == "macos-files" && prepared.input.is_dir() {
+                trash_inputs = entries;
+            }
+            (
+                Some(crate::paths::display(&manifest)),
+                Some(format!("{:x}", digest.finalize())),
+                count,
+            )
+        } else {
+            (None, None, 1)
+        };
     if cancellation_requested(&job.job_id) {
         return Err("Parser job cancelled.".into());
     }
@@ -385,24 +596,74 @@ fn execute_job(
         "Vamparser is processing the selected evidence",
     )?;
 
+    let context = crate::linux_context::for_job(
+        &prepared.case,
+        &prepared.evidence,
+        &prepared.input,
+        &parser,
+    )?;
     let mut command = Command::new(&prepared.executable);
+    let apply_context = context.is_some()
+        && matches!(
+            parser.as_str(),
+            "linux-packages"
+                | "linux-network"
+                | "linux-files"
+                | "linux-auth"
+                | "linux-processes"
+                | "linux-sessions"
+        );
+    if apply_context {
+        command.arg("--context-stdin").stdin(Stdio::piped());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
     }
-    let mut child = command
+    command
         .arg("--json")
         .arg(&parser)
         .arg(&prepared.input)
         .arg("--output")
-        .arg(&output)
+        .arg(&output);
+    let clock_collection = if parser == "macos-unified"
+        && (prepared.input.is_dir() || prepared.input.extension().is_some_and(|s| s == "tracev3"))
+    {
+        let folder = crate::mac_recovery::clock_root(&prepared.input, &prepared.evidence);
+        command.arg("--collection").arg(&folder);
+        Some(folder)
+    } else {
+        None
+    };
+    if let Some(label) = &volume {
+        command.arg(format!("--volume={label}"));
+    }
+    if let Some(mft) = &companion {
+        command.arg("--mft").arg(mft);
+    }
+    for path in &rotations {
+        command.arg("--rotation").arg(path);
+    }
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not start Vamparser: {e}"))?;
 
+    if let Some((_, data)) = context.as_ref().filter(|_| apply_context) {
+        let sent = child
+            .stdin
+            .take()
+            .is_some_and(|mut input| input.write_all(data).is_ok());
+        if !sent {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not deliver the saved Linux context to Vamparser.".into());
+        }
+    }
     let stdout_reader = child.stdout.take().map(|mut stream| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -459,7 +720,13 @@ fn execute_job(
             "Adding parser records to the investigation database",
         )?;
         let database = crate::paths::case_database(&prepared.case)?;
-        match crate::normalize::normalize(&parser, &output, &database) {
+        match crate::normalize::with_context(
+            &parser,
+            &output,
+            &database,
+            context.as_ref().map(|(s, _)| s),
+            &trash_inputs,
+        ) {
             Ok(count) => normalized = count,
             Err(error) => {
                 status = "normalization_failed".into();
@@ -488,6 +755,11 @@ fn execute_job(
         .join(format!("parser-{parser}-{stamp}.json"));
     let audit = serde_json::json!({
         "job_id": job.job_id, "parser": parser, "executable": prepared.executable,
+        "parser_version": crate::parsers::VERSION,
+        "linux_context":context.as_ref().map(|(summary,_)|summary),
+        "volume":volume,"mft_companion":companion,
+        "mac_clock_collection":clock_collection,
+        "mac_clock_inputs":if clock_collection.is_some() && exit_status.success() {crate::mac_recovery::clock_inputs(&output).map_err(|e|e.to_string())?} else {Vec::new()},
         "executable_sha256": prepared.executable_sha256, "evidence_root": prepared.evidence,
         "input": prepared.input, "input_sha256": input_sha256, "input_manifest": input_manifest,
         "input_manifest_sha256": input_manifest_sha256, "input_files": input_files,
@@ -505,12 +777,73 @@ fn execute_job(
     job.normalized_events = normalized;
     let phase = status.clone();
     let message = match status.as_str() {
+        "completed" if !rotations.is_empty() => {
+            format!("Combined {input_files} audit logs into {normalized} events")
+        }
         "completed" if normalized == 1 => "Parsed and normalized 1 event".to_string(),
         "completed" => format!("Parsed and normalized {normalized} events"),
         "cancelled" => "Cancelled by the analyst".to_string(),
         "normalization_failed" => "Parsing completed but normalization failed".to_string(),
         _ if stderr.is_empty() => "Vamparser exited with an error".to_string(),
         _ => stderr.clone(),
+    };
+    let message = if status == "completed"
+        && matches!(
+            parser.as_str(),
+            "registry"
+                | "amcache"
+                | "shimcache-hive"
+                | "wmi"
+                | "ntfs-log"
+                | "windows-search"
+                | "timeline"
+                | "pca"
+                | "wer"
+                | "usn"
+                | "mft"
+                | "linux-auth"
+                | "linux-audit"
+                | "linux-journal"
+                | "linux-packages"
+                | "linux-network"
+                | "linux-files"
+                | "linux-sessions"
+                | "linux-access"
+                | "linux-container"
+                | "linux-container-log"
+                | "linux-persistence"
+                | "linux-processes"
+                | "macos-unified"
+                | "macos-fsevents"
+                | "macos-system"
+                | "macos-accounts"
+                | "macos-logins"
+                | "macos-access"
+                | "macos-network"
+                | "macos-files"
+                | "macos-apps"
+                | "macos-web"
+                | "browser-history"
+                | "macos-startup"
+                | "linux-system"
+                | "linux-history"
+                | "linux-cron"
+                | "linux-unit"
+        )
+        && !stderr.is_empty()
+    {
+        format!(
+            "{message} · {}",
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(350)
+                .collect::<String>()
+        )
+    } else {
+        message
     };
     set_job_state(&prepared.jobs_dir, &mut job, &status, &phase, message)?;
 
@@ -769,6 +1102,65 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         assert!(canonical_descendant(&outside, &evidence, "artifact").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn usn_pairs_only_with_a_single_local_mft() {
+        let root = std::env::temp_dir().join(format!("vh-ntfs-{}", std::process::id()));
+        let journal = root.join(r"host\D\$Extend\$UsnJrnl\$J");
+        let mft = root.join(r"host\D\$MFT");
+        fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        fs::write(&journal, b"journal").unwrap();
+        fs::write(root.join("$MFT"), b"FILE").unwrap();
+        assert_eq!(ntfs_context(&journal, &root), ("D:".to_string(), None));
+        fs::write(&mft, b"FILE").unwrap();
+        assert_eq!(ntfs_context(&journal, &root).1.as_ref(), Some(&mft));
+        assert_eq!(
+            file_manifest(
+                &journal.canonicalize().unwrap(),
+                &root.canonicalize().unwrap(),
+                "usn"
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        fs::write(mft.with_file_name("MFT"), b"FILE").unwrap();
+        assert_eq!(ntfs_context(&journal, &root).1, None);
+        assert_eq!(ntfs_context(&root.join("host").join("$J"), &root).0, "");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn registry_manifest_hashes_both_companions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for name in ["SYSTEM", "SYSTEM.LOG1", "SYSTEM.LOG2", "OTHER.LOG1"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        for parser in ["registry", "shimcache-hive", "amcache"] {
+            let files = file_manifest(&root.join("SYSTEM"), &root, parser).unwrap();
+            assert_eq!(files.len(), 3);
+            assert_eq!(files[1].path, "SYSTEM.LOG1");
+            assert_eq!(files[2].sha256, sha256(&root.join("SYSTEM.LOG2")).unwrap());
+        }
+    }
+
+    #[test]
+    fn recycle_manifest_includes_only_paired_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let input = root.join("$IABC");
+        fs::write(&input, b"metadata").unwrap();
+        fs::write(root.join("$RABC"), b"deleted").unwrap();
+        fs::write(root.join("$RXYZ"), b"unrelated").unwrap();
+        for files in [
+            directory_manifest(&root, "recycle-bin", "bin-test").unwrap(),
+            file_manifest(&input, &root, "recycle-bin").unwrap(),
+        ] {
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[1].path, "$RABC");
+            assert_eq!(files[1].size, 7);
+        }
     }
 
     #[test]

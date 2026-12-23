@@ -1,5 +1,4 @@
 import type { CSSProperties } from "react";
-import { Minus, Plus, RotateCcw } from "lucide-react";
 
 export const eventTextSizes = [12, 13, 14, 15, 16, 18];
 export const defaultEventTextSize = 14;
@@ -13,6 +12,7 @@ export function EventTextSize({ value, onChange }: Props) {
   // The last step goes from 16 to 18 px. Each preset gets the same space.
   const index = eventTextSizes.indexOf(value);
   const last = eventTextSizes.length - 1;
+  const fill = `${(index / last) * 100}%`;
   const resetLabel = `Reset event text size to ${defaultEventTextSize} px`;
   return (
     <div className="event-text-size" role="group" aria-label="Text size controls">
@@ -24,29 +24,20 @@ export function EventTextSize({ value, onChange }: Props) {
         disabled={index === 0}
         onClick={() => onChange(eventTextSizes[index - 1])}
       >
-        A<Minus size={10} strokeWidth={2.5} aria-hidden="true" />
+        A
       </button>
-      <div className="text-size-scale">
-        <div
-          className="text-size-track"
-          style={{ "--fill": `${(index / last) * 100}%` } as CSSProperties}
-          aria-hidden="true"
-        >
-          {eventTextSizes.map((size) => (
-            <i key={size} className={size <= value ? "filled" : undefined} />
-          ))}
-        </div>
-        <input
-          type="range"
-          aria-label="Event text size"
-          aria-valuetext={`${value} px`}
-          min={0}
-          max={last}
-          step={1}
-          value={index}
-          onChange={(event) => onChange(eventTextSizes[event.currentTarget.valueAsNumber])}
-        />
-      </div>
+      <input
+        className="text-size-scale"
+        type="range"
+        aria-label="Event text size"
+        aria-valuetext={`${value} px`}
+        min={0}
+        max={last}
+        step={1}
+        value={index}
+        style={{ "--fill": fill } as CSSProperties}
+        onChange={(event) => onChange(eventTextSizes[event.currentTarget.valueAsNumber])}
+      />
       <button
         type="button"
         className="text-size-step text-size-up"
@@ -55,7 +46,7 @@ export function EventTextSize({ value, onChange }: Props) {
         disabled={index === last}
         onClick={() => onChange(eventTextSizes[index + 1])}
       >
-        A<Plus size={11} strokeWidth={2.5} aria-hidden="true" />
+        A
       </button>
       <button
         type="button"
@@ -65,7 +56,6 @@ export function EventTextSize({ value, onChange }: Props) {
         onClick={() => onChange(defaultEventTextSize)}
       >
         {value} <span>px</span>
-        <RotateCcw size={13} aria-hidden="true" />
       </button>
     </div>
   );

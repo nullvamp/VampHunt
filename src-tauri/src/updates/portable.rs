@@ -3,6 +3,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use minisign_verify::{PublicKey, Signature};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{process::Command, thread, time::Instant};
 const HELPER: &str = "VampHunt-update-helper.exe";
 const RESUME: &str = "VAMPHUNT_RESUME_UPDATE";
@@ -117,13 +118,23 @@ fn resume_info() -> Option<(String, String)> {
 pub fn resume_update() -> Option<(String, String)> {
     resume_info()
 }
+// Until the old helper has received the ready signal, a failed startup
+// may still roll back to an executable that requires the old parser.
+static RESTART_CONFIRMED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn awaiting_restart_confirmation() -> bool {
+    !RESTART_CONFIRMED.load(Ordering::Acquire) && resume_info().is_some()
+}
+
 #[tauri::command]
 pub fn update_ready(token: String) -> Result<()> {
     if !resume_info().is_some_and(|(key, _)| key == token) {
         return Err("No pending restart.".into());
     }
     let dir = stage_dir(&executable()?)?;
-    replace_file(&dir.join(format!("ready-{token}")), b"ready")
+    replace_file(&dir.join(format!("ready-{token}")), b"ready")?;
+    RESTART_CONFIRMED.store(true, Ordering::Release);
+    Ok(())
 }
 fn launch(exe: &Path, token: &str, state: &str) -> Result<std::process::Child> {
     Command::new(exe)

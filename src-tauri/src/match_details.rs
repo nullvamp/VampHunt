@@ -44,6 +44,28 @@ fn label(key: &str) -> String {
         "source_row_id" => "Source row ID".into(),
         "os" => "OS".into(),
         "ip" => "IP".into(),
+        "remote_ip" => "Remote IP".into(),
+        "pid" => "Process ID".into(),
+        "container_id" => "Container ID".into(),
+        "identity_confidence" => "Container identity".into(),
+        "identity_checks" => "Evidence checked".into(),
+        "pid_mode" => "PID namespace".into(),
+        "sample_processes" => "Processes in the saved cgroup".into(),
+        "cgroup_file" => "Cgroup file".into(),
+        "only_show_in" => "Only show in".into(),
+        "not_show_in" => "Do not show in".into(),
+        "uid" => "User ID".into(),
+        "time_utc" => "Time (UTC)".into(),
+        "descriptor" => "File descriptor".into(),
+        "descriptor_source" => "Descriptor file".into(),
+        "run_as" => "Run as".into(),
+        "reported_sha256" => "SHA-256 reported by Defender".into(),
+        "detection_id" => "Detection ID".into(),
+        "tracking_id" => "Tracking ID".into(),
+        "threat_id" => "Threat ID".into(),
+        "service_dll" => "Service DLL".into(),
+        "tracking_start_utc" => "Tracking start (UTC)".into(),
+        "key_written_utc" => "Key last written (UTC)".into(),
         "EntryId" => "Entry ID".into(),
         "EventID" => "Event ID".into(),
         "RecordID" => "Record ID".into(),
@@ -146,7 +168,13 @@ impl Builder {
             if v.is_object() || v.as_array().is_some_and(|a| a.iter().any(Value::is_object)) {
                 nested.push((key, v));
             } else {
-                fields.push((label(key), text(v)));
+                let value = text(v);
+                let value = match key {
+                    "file" | "source_path" | "network_file" | "process_source" | "descriptor_source"
+                    | "executable_source" => crate::paths::readable(&value),
+                    _ => value,
+                };
+                fields.push((label(key), value));
             }
         }
         self.group(title, fields);

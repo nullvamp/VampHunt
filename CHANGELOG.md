@@ -1,3 +1,42 @@
+# VampHunt v0.5.0
+
+Open a disk image in **Evidence** and browse it before deciding what to import. VampHunt now reads Windows, Linux and macOS collections with Vamparser 0.23.0.
+
+### ![][disk] Disk images
+
+- Open VMware, Hyper-V, E01, Ex01 and raw images. For a snapshot, keep its parent disks and segments together.
+- Browse NTFS, FAT, exFAT, ext, HFS+ and unencrypted APFS volumes. Inspect NTFS streams and compressed files.
+- **Compact import** saves parser inputs and their companion files. In **Rule matches**, select **Also scan** to check the remaining eligible files on the original disk with YARA-X. Scans start when you click **Analyze evidence**.
+
+### ![][explorer] Image explorer
+
+- Search across volumes, bookmark a file, calculate its SHA-256 or save a copy.
+- Switch between text and hex, jump to a byte offset or preview a supported image. Drag the divider above the preview to resize it. Double-click to reset it.
+
+### ![][recovery] File recovery
+
+- Review deleted entries and look for files in unallocated space. When the filesystem still records a fragmented file, the audit log shows where its pieces came from.
+- Reused blocks are flagged. Recovered files stay separate from live files, and reports show what was recovered or skipped.
+
+### ![][sources] Windows, Linux and macOS
+
+- **Windows** adds more Registry activity, scheduled tasks, Defender records, browser history and NTFS file history.
+- **Linux** adds journals, authentication and audit logs, shell history, startup entries, saved processes and Docker activity.
+- **macOS** adds Unified Logs, FSEvents, launch items, app permissions, browser activity, network history, Spotlight and Trash records.
+- The built-in collection now has 78 correlation rules, up from 29. Open a match to review the supporting records.
+
+### ![][upgrade] Installing the update
+
+**Existing users** can open **Updates**, choose **Check for updates**, then **Download** and **Restart and update**. VampHunt upgrades the previous bundled parser automatically. Reopening an investigation keeps saved results. Use **Parse discovered** when you want to process new evidence.
+
+**New users** should extract `VampHunt-v0.5.0-windows-x64.zip` into a writable folder and run `VampHunt.exe`. Keep original disk images separately from case backups.
+
+[disk]: docs/release-icons/disk.svg
+[explorer]: docs/release-icons/inspect.svg
+[recovery]: docs/release-icons/recover.svg
+[sources]: docs/release-icons/events.svg
+[upgrade]: docs/release-icons/updates.svg
+
 # VampHunt v0.2.7
 
 Already using VampHunt? Open **Updates**, select **Check for updates**, then **Download** and **Restart and update**. For a new installation, extract `VampHunt-v0.2.7-windows-x64.zip` and run `VampHunt.exe`.

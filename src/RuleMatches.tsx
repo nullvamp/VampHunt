@@ -176,6 +176,7 @@ type Props = {
   onPreview: () => void;
   profile?: EvidenceProfile;
   lastScan?: ScanScope;
+  deferred:number;includeDisk:boolean;setIncludeDisk:(value:boolean)=>void;
   allYara: boolean;
   onAllYara: (enabled: boolean) => void;
   revision: number;
@@ -196,6 +197,7 @@ export function RuleMatches({
   onPreview,
   profile,
   lastScan,
+  deferred,includeDisk,setIncludeDisk,
   allYara,
   onAllYara,
   revision,
@@ -432,6 +434,7 @@ export function RuleMatches({
             </div>
           </div>
         )}
+        {deferred>0 && evidencePath && <label className="ix-scan-disk"><input type="checkbox" disabled={busy} checked={includeDisk} onChange={e=>setIncludeDisk(e.target.checked)}/>Also scan {deferred.toLocaleString()} {deferred===1?"file":"files"} on the original disk with YARA-X · temporary copies are removed after each batch</label>}
         {scanError && evidencePath && (
           <div className="scan-error" role="alert">
             <span>{scanError}</span>
