@@ -90,11 +90,14 @@ pub(crate) struct MftDetail {
     source: Option<String>,
 }
 
-fn row_fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
+pub(crate) fn row_fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
     let mut fields = Fields::new();
     for (index, name) in row.as_ref().column_names().into_iter().enumerate() {
         let value = match row.get_ref(index)? {
             ValueRef::Null => serde_json::Value::Null,
+            ValueRef::Integer(v) if v.unsigned_abs() > 9_007_199_254_740_991 => {
+                v.to_string().into()
+            }
             ValueRef::Integer(v) => v.into(),
             ValueRef::Real(v) => serde_json::json!(v),
             ValueRef::Text(v) => String::from_utf8_lossy(v).into_owned().into(),
@@ -198,7 +201,10 @@ pub(crate) fn database(case_path: &str) -> Result<Connection, String> {
     if !path.starts_with(directory) {
         return Err("The case database points outside this case.".into());
     }
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    crate::event_time::register(&db)?;
+    Ok(db)
 }
 
 pub fn investigation_overview(case_path: String) -> Result<InvestigationOverview, String> {
@@ -224,7 +230,9 @@ pub fn timeline_events(
     let db = database(&case_path)?;
     let pattern = format!("%{}%", search);
     let max = limit.clamp(1, 2000) as i64;
-    let mut stmt=db.prepare("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 OR event_type LIKE ?2 OR artifact_type LIKE ?2 ORDER BY timestamp_utc DESC,id DESC LIMIT ?3").map_err(|e|e.to_string())?;
+    let clock = crate::event_time::column(&db);
+    let extra = crate::event_search::clause(&db, &case_path, &search, None)?;
+    let mut stmt=db.prepare(&format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events WHERE ?1='' OR summary LIKE ?2 OR coalesce(host,'') LIKE ?2 OR coalesce(user,'') LIKE ?2 OR coalesce(path,'') LIKE ?2 OR coalesce(process,'') LIKE ?2 OR event_type LIKE ?2 OR artifact_type LIKE ?2 {extra} ORDER BY {clock} DESC,id DESC LIMIT ?3")).map_err(|e|e.to_string())?;
     let result = stmt
         .query_map(params![search, pattern, max], |r| {
             Ok(TimelineEvent {
@@ -254,7 +262,8 @@ pub fn explore_events(
     cancelled: Arc<AtomicBool>,
 ) -> Result<EventPage, String> {
     let mut connection = database(&case_path)?;
-    connection.progress_handler(10_000, Some(move || cancelled.load(Ordering::Relaxed)));
+    let stop = cancelled.clone();
+    connection.progress_handler(10_000, Some(move || stop.load(Ordering::Relaxed)));
     // A parser may commit while this page is loading. Keep count and rows on
     // the same snapshot and release the read transaction when the page returns.
     let db = connection.transaction().map_err(|e| e.to_string())?;
@@ -263,7 +272,9 @@ pub fn explore_events(
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<String>::new();
     if !filter.search.trim().is_empty() {
-        clauses.push("(summary LIKE ? OR coalesce(host,'') LIKE ? OR coalesce(user,'') LIKE ? OR coalesce(path,'') LIKE ? OR coalesce(process,'') LIKE ? OR event_type LIKE ? OR artifact_type LIKE ?)".into());
+        let extra =
+            crate::event_search::clause(&db, &case_path, filter.search.trim(), Some(&cancelled))?;
+        clauses.push(format!("(summary LIKE ? OR coalesce(host,'') LIKE ? OR coalesce(user,'') LIKE ? OR coalesce(path,'') LIKE ? OR coalesce(process,'') LIKE ? OR event_type LIKE ? OR artifact_type LIKE ? {extra})"));
         let value = format!("%{}%", filter.search.trim());
         values.extend(std::iter::repeat_n(value, 7));
     }
@@ -283,13 +294,14 @@ pub fn explore_events(
             values.extend(selected);
         }
     }
+    let clock = crate::event_time::column(&db);
     if !filter.from_utc.trim().is_empty() {
-        clauses.push("timestamp_utc >= ?".into());
-        values.push(filter.from_utc);
+        clauses.push(format!("{clock} >= CAST(? AS INTEGER)"));
+        values.push(crate::event_time::bound(&filter.from_utc, false)?.to_string());
     }
     if !filter.to_utc.trim().is_empty() {
-        clauses.push("timestamp_utc <= ?".into());
-        values.push(filter.to_utc);
+        clauses.push(format!("{clock} <= CAST(? AS INTEGER)"));
+        values.push(crate::event_time::bound(&filter.to_utc, true)?.to_string());
     }
     let where_sql = if clauses.is_empty() {
         String::new()
@@ -313,8 +325,8 @@ pub fn explore_events(
         });
     }
     // DESC already puts NULL dates last. The extra IS NULL sort key forced a
-    // full scan and temporary sort instead of a reverse idx_events_time walk.
-    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY timestamp_utc DESC,id DESC LIMIT ? OFFSET ?");
+    // full scan and temporary sort instead of a reverse idx_events_ticks walk.
+    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY {clock} DESC,id DESC LIMIT ? OFFSET ?");
     let mut query_values = values;
     query_values.push(page_size.to_string());
     query_values.push(offset.to_string());
@@ -448,6 +460,7 @@ fn allowed_source_table(table: &str) -> bool {
             | "mft_data_attributes"
             | "journal_events"
             | "registry_values"
+            | "amcache_entries"
             | "amcache_inventory"
             | "shimcache_entries"
             | "srum_records"
@@ -488,6 +501,9 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
     let db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
     let sql = match table.as_str(){
+        "registry_values" if db.prepare("SELECT key_written_utc FROM registry_keys").is_ok() =>
+            "SELECT v.*,k.key_written_utc FROM registry_values v LEFT JOIN registry_keys k
+                ON k.hive=v.Hive AND k.key_path=v.KeyPath WHERE v.rowid=?1".to_owned(),
         "macos_activity" if db.prepare("SELECT activity_row FROM macos_access").is_ok() =>
             "SELECT a.*,j.job_label,j.domain,j.domain_uid,j.child_pid,j.launch_state,j.child_name,j.launch_reason,
              s.security_type,s.security_path,s.security_status,s.security_code,
@@ -571,12 +587,12 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
             }
         }
     }
-    let review = if table=="macos_files"{
-        crate::mac_files::review(&case_db,event_id).map_err(|e|e.to_string())?
-    } else if table=="macos_network" || fields.contains_key("network_kind"){
-        crate::mac_network::review(&case_db,event_id).map_err(|e|e.to_string())?
-    } else if table == "macos_access" || fields.get("access_kind").is_some_and(|v|v.is_string()) {
-        crate::mac_access::review(&case_db,event_id).map_err(|e|e.to_string())?
+    let review = if table == "macos_files" {
+        crate::mac_files::review(&case_db, event_id).map_err(|e| e.to_string())?
+    } else if table == "macos_network" || fields.contains_key("network_kind") {
+        crate::mac_network::review(&case_db, event_id).map_err(|e| e.to_string())?
+    } else if table == "macos_access" || fields.get("access_kind").is_some_and(|v| v.is_string()) {
+        crate::mac_access::review(&case_db, event_id).map_err(|e| e.to_string())?
     } else if table == "macos_apps"
         || (table == "macos_activity" && fields.get("security_type").is_some_and(|v| v.is_string()))
     {
@@ -675,6 +691,65 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn old_and_new_cases_match_the_same_minute_and_search_raw_evtx() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("DATABASE")).unwrap();
+        std::fs::create_dir(root.join("PROCESSED")).unwrap();
+        let path = root.join("DATABASE/vamphunt.db");
+        let src = root.join("PROCESSED/old.db");
+        Connection::open(&src)
+            .unwrap()
+            .execute_batch(
+                r#"CREATE TABLE evtx_events(EventData TEXT);
+            INSERT INTO evtx_events VALUES('{"DestinationIp":"192.0.2.4"}')"#,
+            )
+            .unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY,timestamp_utc TEXT,artifact_type TEXT,
+            event_type TEXT,host TEXT,user TEXT,path TEXT,process TEXT,summary TEXT,
+            source_database TEXT,source_table TEXT,source_row_id TEXT,source_sql_rowid INTEGER);
+            INSERT INTO events VALUES
+            (1,'2025-02-27 16:00:59.9999999 UTC','usn','file_change',NULL,NULL,NULL,NULL,'renamed','d','journal_events','1',1),
+            (2,'2025-02-27T19:00:00+03:00','evtx','windows_event',NULL,NULL,NULL,NULL,'connection','d','evtx_events','2',1),
+            (3,'2025-02-28 01:21:30 UTC','mft','file_modified',NULL,NULL,NULL,NULL,'file','d','mft_records','3',1),
+            (4,NULL,'evtx','windows_event',NULL,NULL,NULL,NULL,'other','d','evtx_events','4',2);").unwrap();
+        db.execute(
+            "UPDATE events SET source_database=? WHERE id=2",
+            [src.display().to_string()],
+        )
+        .unwrap();
+        let read = |s: &str| {
+            explore_events(
+                root.display().to_string(),
+                EventFilter {
+                    from_utc: "2025-02-27T16:00".into(),
+                    to_utc: "2025-02-27T16:00".into(),
+                    search: s.into(),
+                    ..Default::default()
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        };
+        for indexed in [false, true] {
+            if indexed {
+                crate::event_time::register(&db).unwrap();
+                crate::event_time::index(&db).unwrap();
+                db.execute("ATTACH DATABASE ? AS source", [src.display().to_string()])
+                    .unwrap();
+                crate::event_search::index(&db, &src.display().to_string()).unwrap();
+            }
+            assert_eq!(read(""), [1, 2]);
+            assert_eq!(read("192.0.2.4"), [2]);
+            assert_eq!(read("192.0.2.5"), Vec::<i64>::new());
+        }
+    }
     #[test]
     fn source_tables_are_restricted() {
         assert!(allowed_source_table("evtx_events"));

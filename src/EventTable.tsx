@@ -7,6 +7,7 @@ import {
   type UIEvent,
 } from "react";
 import { Check, Eye, Plus } from "lucide-react";
+import { eventLabel } from "./recordFields";
 import { utcTime } from "./utc";
 import { UtcText } from "./UtcTime";
 
@@ -193,7 +194,7 @@ export const EventTable = memo(function EventTable({
           )}
           {visibleColumns.includes("type") && (
             <span className="event-kind" title={event.event_type}>
-              {event.event_type}
+              {eventLabel(event.event_type)}
             </span>
           )}
           {visibleColumns.includes("host") && (

@@ -1,0 +1,18 @@
+{
+  "get-winevent": "Use Read-VHEvtx with a log path or Get-VHEvent for parsed case events.",
+  "get-eventlog": "Use Read-VHEvtx with a log path or Get-VHEvent for parsed case events.",
+  "get-wmiobject": "Use Get-VHEvent to inspect the recorded activity in this case.",
+  "get-ciminstance": "Use Get-VHEvent to inspect the recorded activity in this case.",
+  "wevtutil": "Use vh evtx FILE for an offline Windows event log.",
+  "wevtutil.exe": "Use vh evtx FILE for an offline Windows event log.",
+  "reg.exe": "Use vh hive FILE KEY or vh registry for parsed values.",
+  "reg": "Use vh hive FILE KEY or vh registry for parsed values.",
+  "plutil": "Use vh plist FILE or plistutil -i FILE.",
+  "defaults": "Use vh plist FILE to read a preferences file.",
+  "log": "Use vh events for parsed case records or rg to search text logs.",
+  "mdfind": "Use find or rg --files to search the selected evidence.",
+  "journalctl": "Use vh events for parsed journal records or rg for text logs.",
+  "systemctl": "Use find to locate service files under /evidence.",
+  "sudo": "The VM uses a standard account. Select an accessible folder or a readable image volume.",
+  "python": "Use python3 or select Python in the language bar."
+}

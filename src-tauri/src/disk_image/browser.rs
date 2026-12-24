@@ -399,7 +399,7 @@ impl Image {
         })
     }
     fn describe(&self) -> Value {
-        json!({"format":self.disk.format,"layout":self.disk.layout,"size":self.disk.size,"volumes":self.disk.volumes})
+        json!({"format":self.disk.format,"layout":self.disk.layout,"size":self.disk.size,"volumes":self.disk.volumes,"selection":self.inputs.selection_stamp()})
     }
     fn directory(&mut self, volume: usize, trail: &[usize]) -> Result<&Directory> {
         if self.dir.as_ref().map(|d| d.volume) != Some(volume) {
@@ -545,6 +545,7 @@ impl Image {
 }
 
 pub(crate) mod tools;
+pub(crate) mod lab;
 use tools::Search;
 
 // A blocked filesystem call must never hold the mutex used by Close. Keep
@@ -556,9 +557,12 @@ struct Worker {
 }
 impl Worker {
     fn start() -> io::Result<Self> {
+        Self::with_flag(FLAG)
+    }
+    fn with_flag(flag: &str) -> io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command
-            .arg(FLAG)
+            .arg(flag)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

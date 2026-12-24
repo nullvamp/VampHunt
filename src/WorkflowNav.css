@@ -190,6 +190,23 @@
   }
 }
 
+@media (max-height: 850px) {
+  .sidebar-nav { padding-top: 11px; padding-bottom: 4px; }
+  .sidebar-nav .tools-label { margin-top: 13px; padding: 12px 4px 7px; }
+  .sidebar-nav .tool-links { gap: 1px; }
+  .sidebar-nav .tool-links button { min-height: 34px; }
+}
+
+@media (max-height: 785px) {
+  .sidebar-nav .workflow { --card-height: 51px; --card-gap: 7px; }
+}
+
+@media (max-height: 724px) {
+  .sidebar-nav .workflow { --card-height: 46px; --card-gap: 5px; }
+  .sidebar-nav .tool-links button { min-height: 32px; }
+  .sidebar-nav .tools-label { margin-top: 9px; padding-block: 9px 5px; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .workflow-fill {
     transition: transform 620ms ease-in-out;

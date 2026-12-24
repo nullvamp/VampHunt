@@ -540,6 +540,40 @@ function KevPanel({ revision }: { revision: number }) {
     </div>
   );
 }
+type LabStatus = {ready:boolean; installed:boolean; bundled:boolean; version:string; message?:string};
+function LabSetup({blocked}:{blocked:boolean}){
+  const [info,setInfo]=useState<LabStatus>();
+  const [working,setWorking]=useState(false);
+  const [error,setError]=useState("");
+  const [expanded,setExpanded]=useState(false);
+  async function check(install=false){
+    setWorking(true);setError("");
+    try {
+      const pack = install ? await pickPath({title:"Select ScriptLab-x64.zip",extensions:["zip"]}) : null;
+      if(install&&!pack)return;
+      const status=await invoke<LabStatus>("lab_runtime",{pack});
+      setInfo(status);
+      if(install || status.ready)window.dispatchEvent(new Event("lab-runtime"));
+    }catch(e){setError(String(e))}
+    finally{setWorking(false)}
+  }
+  useEffect(()=>{void check()},[]);
+  return <section className="up-group parser-setup" aria-label="Script Lab runtime">
+    <div className="up-grid up-head"><h2>Script Lab</h2><span>Installed</span><span>Required</span><span>Status</span><span/></div>
+    <div className="up-entry"><div className="up-grid">
+      <button className="up-name" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight size={13}/><span>Isolated runtime</span></button>
+      <code>{info?.installed?info.version:"—"}</code><code>{info?.version ?? "—"}</code>
+      <span className={"up-state "+(info?.ready?"state-current":"state-update")}>{working?"Verifying":info?.ready?<><CheckCircle2 size={13}/>Verified</>:info?.installed?"Setup required":"Not installed"}</span>
+      <button className="up-check" disabled={blocked||working} onClick={()=>void check()}>{info?.ready?"Recheck":"Retry"}</button>
+    </div>
+    {(expanded||info?.message||error)&&<div className="up-details">
+      <p>{error||info?.message||"PowerShell 7.7 · Bash 5.3 · Zsh 5.9 · Python 3.14 · Windows Hypervisor Platform"}</p>
+      {info?.bundled ? <p>Included with VampHunt. The offline VM is verified before each run.</p> :
+        info && <button className="up-check" disabled={blocked||working} onClick={()=>void check(true)}>Select pack</button>}
+    </div>}
+    </div>
+  </section>
+}
 export function Updates({
   model,
   blocked,
@@ -766,6 +800,7 @@ export function Updates({
           <span aria-hidden="true" />
         </button>
       </div>
+      {filter !== "Updates" && <LabSetup blocked={blocked||!!task}/>}
       {(filter === "All" || (filter === "Updates" && needsParser)) && (
         <section className="up-group parser-setup" aria-label="Vamparser setup">
           <div className="up-grid up-head">

@@ -13,6 +13,7 @@ import {
   FileStack,
   FolderSearch,
   ScanLine,
+  SquareTerminal,
   FileClock,
   Eye,
   FolderOpen,
@@ -32,11 +33,12 @@ import {
 import "./styles.css";
 import { Feedback, OptionSwitch, type Tone, type Notice } from "./Feedback";
 import { discoveryNotice, imageHint, importFailure, savedInventoryNotice } from "./evidenceFeedback";
-import { LinuxContext, SocketAddresses, type HostContext } from "./LinuxContext";
+import { LinuxContext, type HostContext } from "./LinuxContext";
 import { ExitConfirmation } from "./ExitConfirmation";
 import { type Artifact, parserApplies, parserInputs, matchingArtifacts } from "./artifacts";
 import { UtcText, UtcTime } from "./UtcTime";
-import { AuditRecords } from "./AuditRecords";
+import { RecordDetails } from "./RecordDetails";
+import { heading, eventLabel } from "./recordFields";
 import { MftDetails } from "./MftDetails";
 import { isMft, type MftDetail } from "./mft";
 import { Updates, useUpdates } from "./Updates";
@@ -61,6 +63,7 @@ import {
   type Stage,
   type View,
 } from "./workflow";
+const ScriptLab = lazy(() => import("./ScriptLab"));
 const GraphView = lazy(() =>
   import("./GraphView").then((module) => ({ default: module.GraphView })),
 );
@@ -250,79 +253,6 @@ const humanSize = (bytes: number) =>
 
 const readablePath = (value: string) =>
   value.replaceAll("\\\\?\\UNC\\", "\\\\").replaceAll("\\\\?\\", "");
-
-const webFields: Record<string, string> = {
-  domain: "Site", confidence: "Evidence status", detail: "Source details", originator_guid: "Originating client ID",
-  source_locator: "Source record", url: "URL", url_chain: "Download redirects", referrer: "Referrer or origin URL",
-  tab_url: "Tab URL", url_id: "History item ID", browser: "Browser", profile: "Profile folder",
-  time_utc: "Start or visit (UTC)", end_utc: "Finish (UTC)", original_end: "Original finish time",
-  annotation_utc: "Destination recorded (UTC)", bundle_id: "App bundle ID", device_id: "Source device ID",
-  stream: "KnowledgeC stream", opened: "Browser marked as opened", state: "Browser state code",
-  target_path: "Local destination", recorded_path: "Recorded destination", post_path: "Post-download path",
-  received_bytes: "Bytes received", total_bytes: "Expected bytes", mime_type: "MIME type",
-  visit_source: "Visit source code", transition: "Visit type (raw)", duration_us: "Visit duration (microseconds)",
-  load_successful: "Page loaded", http_non_get: "Non-GET request", quarantine_type: "Quarantine type code",
-  from_visit: "Previous visit ID", redirect_source: "Redirect from visit", redirect_destination: "Redirect to visit",
-  agent: "Quarantine agent", identifier: "Record identifier", metadata_id: "Metadata annotation ID",
-  interrupt_reason: "Interruption code", keyword_or_parent_id: "Keyword or parent ID",
-};
-const startupFields: Record<string, string> = {
-  container: "Parent identifier", recorded_url: "Original URL",
-  program: "Configured target", label: "Name or job label", disabled: "Disabled in this record",
-  member_uuid: "Account UUID", arguments: "Program arguments", run_as: "Run as",
-  working_directory: "Working directory", hidden: "Hidden item", team_id: "Team ID",
-  configuration: "Job file", original_path: "Path on Mac", triggers: "Launch conditions",
-  disposition: "Disposition flags", allowed: "Allowed", developer: "Developer name",
-};
-
-const macFields: Record<string, string> = {
-  job_label: "Launch job", domain_uid: "Domain user ID", domain: "Launch domain",
-  child_pid: "Child process ID", launch_state: "Launch state", child_name: "Reported program", launch_reason: "Launch reason",
-  thread_id: "Thread ID", boot_uuid: "Boot UUID", continuous_time: "Mach clock ticks",
-  activity_id: "Activity ID", process_uuid: "Process UUID", missing: "Unresolved message data",
-  event_id: "FSEvents sequence number", file_id: "File ID", flags: "Raw flags",
-  actions: "Recorded changes", item_type: "Item type", format_version: "Journal format",
-  extra_value: "Additional v3 value", path_hex: "Original path bytes (hex)",
-  scope: "Collection root", source_path: "Source file", source_locator: "Property or offset",
-  kind: "Record type", time_utc: "Time (UTC)", original_time: "Original timestamp",
-  host: "Host", account: "Account", uid: "User ID", gid: "Group ID", uuid: "Directory UUID",
-  full_name: "Full name", home: "Home folder", shell: "Login shell", hidden: "Hidden account",
-  group_name: "Group", member_uuid: "Member UUID", computer_name: "Computer name",
-  local_hostname: "Local host name", hostname: "Host name", failure_count: "Failed login count",
-  remote_host: "Remote host", pid: "Process ID", session_id: "Audit session ID",
-  event_code: "Record code", status: "Audit return status", terminal_id: "Terminal ID",
-  effective_uid: "Effective user ID", file_path: "Recorded path", other_file_path: "Additional path",
-  estimated_utc: "Estimated UTC", time_basis: "Time source", clock_sources: "Clock files",
-  message_source: "Message data file",
-};
-
-const containerFields: Record<string, string> = {
-  container_id: "Container ID", pod_uid: "Pod UID", image_id: "Image ID",
-  pid: "Process ID", pid_mode: "PID namespace", scope: "Collection folder",
-  identity_basis: "ID source", identity_confidence: "Container identity", identity_checks: "Evidence checked",
-  inferred_id: "Inferred container ID", assembled_message: "Reassembled message", source_lines: "Joined source lines",
-  expanded_offset: "Byte offset after decompression", partial_id: "Partial message ID",
-  incomplete: "Missing fields", fragment: "CRI marker", record: "JSON record", line: "Source line",
-  gnome_enabled: "Enabled in GNOME", try_exec: "Required executable",
-  original_time: "Original time", time_utc: "Time (UTC)",
-};
-
-function linuxSourceField(key: string, value: unknown, original: boolean) {
-  if (value == null) return null;
-  if (!original) {
-    if (["privileged", "writable", "running", "hidden", "gnome_enabled"].includes(key)) {
-      if (value === 0 || value === 1) return value ? "Yes" : "No";
-    }
-    if (key === "fragment") return value === "P" ? "P (partial)" : "F (full or final)";
-    if (["source_path", "process_source", "scope", "snapshot"].includes(key)) {
-      return readablePath(String(value));
-    }
-    if (["created", "started", "finished", "time_utc", "original_time"].includes(key)) {
-      return <UtcText text={String(value)} />;
-    }
-  }
-  return String(value);
-}
 
 function VampHuntLogo({ size = 24 }: { size?: number }) {
   return (
@@ -597,7 +527,7 @@ function MultiFilter({
                     checked={selected.includes(value)}
                     onChange={() => toggle(value)}
                   />
-                  <span title={value}>{value}</span>
+                  <span title={value}>{label==="Any artifact" || label==="Any event" ? eventLabel(value) : value}</span>
                 </label>
               ))
             )}
@@ -715,6 +645,9 @@ function App() {
   function dismissNotice() {
     setNotice(undefined);
   }
+  const [labLoaded, setLabLoaded] = useState(false);
+  const [labBusy, setLabBusy] = useState(false);
+  useEffect(() => { if (view === "scripts") setLabLoaded(true); }, [view]);
   const [browseSource, setBrowseSource] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [relationships, setRelationships] = useState<Relationship[] | null>(null);
@@ -735,7 +668,7 @@ function App() {
   const [allYara, setAllYara] = useState(false);
   const [lastScan, setLastScan] = useState<{ path: string; result: DetectionRunSummary } | null>(null);
   const [scanRevision, setScanRevision] = useState(0);
-  const busy = working || validating || batchRunning || !!activeJobId || !!scanStage || previewing || restarting;
+  const busy = labBusy || working || validating || batchRunning || !!activeJobId || !!scanStage || previewing || restarting;
   const [backupDirectory, setBackupDirectory] = useState("C:\\DFIR\\Backups");
   const [importPath, setImportPath] = useState("");
   const [leadCounts, setLeadCounts] = useState<LeadCounts | null>(null);
@@ -998,6 +931,7 @@ function App() {
     sourceRequest.current++;
     setRelationships(null);
     setSelectedEvents(saved?.selectedEvents??[]);
+    if (!saved) { setFindingTitle(""); setFindingNotes(""); setFindingSeverity("Medium"); }
     setSourceRecord(null);
     setFindings([]);
     setLeadCounts(null);
@@ -1256,6 +1190,7 @@ function App() {
     const path = discovery?.path ?? (restore ? hint : root);
     currentCase.current = value;
     setActiveCase(value);
+    setLabLoaded(false);
     setBrowseSource("");
     setRecoverDeleted(true);
     setCompact(false);setIncludeDisk(false);
@@ -1284,6 +1219,7 @@ function App() {
   function changeEvidencePath(path: string) {
     if (path !== evidencePath) {
       setRecoverFree(false);
+      setBrowseSource("");
       setCompact(false);
       setIncludeDisk(false);
       if (notice?.scope === "evidence" || notice?.scope === "parser") dismissNotice();
@@ -1887,7 +1823,8 @@ function App() {
       <ExitConfirmation
         dialogRef={exitDialog}
         activity={
-          running ? "Parser jobs are running."
+          labBusy ? "A script is running."
+          : running ? "Parser jobs are running."
           : scanStage ? "A rule scan is running."
           : updates.task && updates.task !== "check" ? "An update is in progress."
           : busy ? "Work is still in progress."
@@ -1950,6 +1887,17 @@ function App() {
             >
               {scanStage ? <LoaderCircle className="scan-spinner" size={16} aria-hidden="true" /> : <Radar size={16} aria-hidden="true" />}
               Rule matches
+              {!activeCase && <LockKeyhole size={13} aria-hidden="true" />}
+            </button>
+            <button
+              disabled={!activeCase}
+              className={view === "scripts" ? "active" : ""}
+              aria-current={view === "scripts" ? "page" : undefined}
+              title={activeCase ? "Search a folder, disk image or parsed case data" : "Open a case first"}
+              onClick={() => setView("scripts")}
+            >
+              {labBusy ? <LoaderCircle className="scan-spinner" size={16} /> : <SquareTerminal size={16} aria-hidden="true" />}
+              Script Lab
               {!activeCase && <LockKeyhole size={13} aria-hidden="true" />}
             </button>
           </div>
@@ -2232,6 +2180,15 @@ function App() {
               </div>
             </section>
           </>
+        )}
+        {activeCase && (view === "scripts" || labLoaded) && (
+          <Suspense fallback={view === "scripts" ? <Feedback tone="progress">Opening Script Lab…</Feedback> : null}>
+            <ScriptLab key={activeCase.path} casePath={activeCase.path} active={view === "scripts"}
+              evidence={evidencePath.trim()} image={imageSource || (!evidencePath.trim() && browseSource) || undefined}
+              os={evidence ? parserSystem : undefined} ready={hasParsedRecords}
+              busy={busy} working={setLabBusy} openUpdates={()=>setShowUpdates(true)}
+              onNote={text=>setFindingNotes(current => current ? current+"\n\n"+text : text)} />
+          </Suspense>
         )}
         {activeCase && view === "image" && (
           <ImageExplorer key={activeCase.path} caseKey={activeCase.path} initialSource={browseSource} onSource={setBrowseSource} formatSize={humanSize} />
@@ -2573,7 +2530,7 @@ function App() {
                       />
                     </label>
                     <label className="filter-field date-filter">
-                      <span>To UTC</span>
+                      <span title="Includes the full selected minute">To UTC</span>
                       <input
                         type="datetime-local"
                         value={eventFilter.to_utc}
@@ -2775,10 +2732,7 @@ function App() {
               <aside key={sourceRecord.event_id} className="source-panel source-panel-modern">
                 <div className="source-panel-head">
                   <div>
-                    {isMft(sourceRecord.table) ? <h3>MFT record {String(sourceRecord.fields.record_number ?? "")}</h3> : <>
-                      <small>PARSER RECORD</small>
-                      <h3>{sourceRecord.table}</h3>
-                    </>}
+                    {isMft(sourceRecord.table) ? <h3>MFT record {String(sourceRecord.fields.record_number ?? "")}</h3> : <h3>{heading(sourceRecord.table,sourceRecord.fields)}</h3>}
                   </div>
                   <button
                     className="source-time-toggle"
@@ -2834,206 +2788,11 @@ function App() {
                   <MftDetails table={sourceRecord.table} fields={sourceRecord.fields}
                     mft={sourceRecord.mft} database={readablePath(sourceRecord.database)}
                     reference={sourceRecord.row_reference} original={originalTimes} />
-                ) : <>
-                <div className="source-reference">
-                  <span>Row reference</span>
-                  <code>{sourceRecord.row_reference}</code>
-                </div>
-                <div className="source-reference">
-                  <span>Database</span>
-                  <code>{readablePath(sourceRecord.database)}</code>
-                </div>
-                <dl>
-                  {Object.entries(sourceRecord.fields).map(([key, value]) => {
-                    if ((sourceRecord.table === "linux_network" || sourceRecord.table === "linux_sockets") && key === "address_interpretations") {
-                      if (typeof value !== "string") return null;
-                      return <div key={key}>
-                        <dt>Socket addresses</dt>
-                        <dd><SocketAddresses text={value} order={sourceRecord.fields.byte_order} /></dd>
-                      </div>;
-                    }
-                    if (sourceRecord.table === "macos_files") {
-                      if (value == null || value === "" || ["summary", "note"].includes(key)) return null;
-                      if (key === "index_dates" && typeof value === "string") {
-                        try {
-                          const dates = JSON.parse(value) as Record<string, string[]>;
-                          return Object.entries(dates).map(([name, stamps]) => (
-                            <div key={name}>
-                              <dt>{name === "updated" ? "Index updated" : name[0].toUpperCase() + name.slice(1).replaceAll("_", " ")}</dt>
-                              <dd>{stamps.map((stamp, i) => <div key={i}>{originalTimes ? stamp : <UtcText text={stamp} />}</div>)}</dd>
-                            </div>
-                          ));
-                        } catch { /* Preserve older source values below. */ }
-                      }
-                      const labels: Record<string, string> = {
-                        scope: "Collection", source_path: "Source", source_locator: "Source record", kind: "Record type",
-                        target_path: "Recorded path", label: "Name", original_path: "Put Back destination",
-                        put_back_folder: "Original folder as stored", put_back_name: "Original name as stored",
-                        in_trash: "File present in captured Trash", search_text: "Search text", time_basis: "Time source",
-                        file_id: "File ID", parent_id: "Parent ID", size_bytes: "Size in bytes", time_utc: "Recorded time (UTC)",
-                        download_origin: "Download origin", original_time: "Original time", content_type: "Content type",
-                      };
-                      const label = labels[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
-                      let text = String(value);
-                      if (key === "kind") text = text.replace(/^macos_files_/, "").replaceAll("_", " ");
-                      if (key === "in_trash") text = value ? "Yes" : "No";
-                      if (key === "scope" || key === "source_path") text = readablePath(text);
-                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (sourceRecord.table === "macos_network" || sourceRecord.fields.network_kind) {
-                      if (value == null || value === "" || ["activity_row", "summary", "undated", "unresolved"].includes(key)) return null;
-                      const labels: Record<string, string> = {
-                        scope: "Collection", source_path: "Source file", source_locator: "Source record",
-                        kind: "Record type", network_kind: "Device record", ssid: "Wi-Fi network", ssid_hex: "SSID bytes (hex)",
-                        bssid: "Access point (BSSID)", security: "Wi-Fi security", ip: "IP address", router: "Router address",
-                        hardware_address: "Hardware address", router_hardware: "Router hardware address", lease_seconds: "Lease (seconds)",
-                        program: "Process name", transport: "Connection type", label: "Name", disk: "Disk identifier",
-                        mount_path: "Mount point", volume_uuid: "Volume UUID", filesystem: "File system", serial: "Serial number",
-                        vendor_id: "Vendor ID", product_id: "Product ID", boot_uuid: "Boot UUID", original_time: "Original time",
-                        time_utc: "Recorded time (UTC)", first_utc: "First seen (UTC)", counters_since_utc: "Counter start (UTC)",
-                        bytes_in: "Bytes received", bytes_out: "Bytes sent",
-                      };
-                      const label = labels[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
-                      let text = String(value);
-                      if (key === "kind" || key === "network_kind") text = text.replace(/^macos_(net_)?/, "").replaceAll("_", " ");
-                      if (key === "scope" || key === "source_path") text = readablePath(text);
-                      return <div key={key}><dt>{label}</dt><dd>{key.endsWith("_utc") && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (sourceRecord.table === "macos_access" || sourceRecord.fields.access_kind) {
-                      if (value == null || value === "" || ["activity_row", "undated", "unresolved", "summary"].includes(key)) return null;
-                      const type = sourceRecord.fields.access_kind ?? sourceRecord.fields.kind;
-                      const labels: Record<string, string> = {
-                        scope: "Collection", source_path: "Source file", source_locator: "Source record",
-                        kind: "Record type", access_kind: "Access record", account: "Account", target_user: "Target account",
-                        peer: type === "macos_access_grant" ? "Host restriction" : "Remote host",
-                        method: type === "macos_access_key" || type === "macos_access_host" ? "Key type" : "Authentication method",
-                        fingerprint: "Public key fingerprint", program: "Program", session: "Terminal session",
-                        command: "Saved command", setting: type === "macos_access_history" ? "Command detail" : "Setting",
-                        time_utc: "Recorded time (UTC)", original_time: "Original time", duration_seconds: "Duration (seconds)",
-                        uid: "Process user ID", pid: "Process ID",
-                      };
-                      const label = labels[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
-                      let text = String(value);
-                      if (key === "kind" || key === "access_kind") text = text.replace(/^macos_access_/, "").replaceAll("_", " ");
-                      if (key === "scope" || key === "source_path") text = readablePath(text);
-                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (sourceRecord.table === "macos_apps") {
-                      if (value == null || value === "" || key === "summary" || (key === "package_ids" && sourceRecord.fields.package_id)) return null;
-                      const kind = sourceRecord.fields.kind;
-                      const labels: Record<string, string> = {
-                        kind: "Record type", scope: "Collection", source_path: "Source file", source_locator: "Source record",
-                        account: "Account", original_time: "Original time", time_utc: kind === "macos_app_permission" ? "Last modified (UTC)" : "Recorded time (UTC)",
-                        package_id: "Package ID", package_ids: "Package IDs", package_filename: "Package file", bundle_id: "Bundle ID",
-                        file_path: kind === "macos_app_receipt" ? "Install prefix" : "Path", status: kind === "macos_app_permission" ? "Recorded permission" : "Status",
-                        agent: kind === "macos_app_assessment" || kind === "macos_app_provenance" || kind === "macos_app_xprotect_behavior" ? "Signing ID" : "Source application",
-                        service: kind === "macos_app_permission" ? "Privacy service" : "Signature or rule",
-                        status_code: kind === "macos_app_permission" ? "Recorded value" : kind === "macos_app_xprotect_behavior" ? "Reported flag" : "Policy match code",
-                        target: kind === "macos_app_bundle" ? "Declared executable" : kind === "macos_app_permission" ? "Target application" : kind === "macos_app_xprotect_behavior" ? "Responsible process" : "Source",
-                        transaction_id: "Installer session", team_id: "Team ID", code_hash: "Code directory hash", auth_reason: "Authorization reason code",
-                      };
-                      const label = labels[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
-                      let text = String(value);
-                      if (key === "package_ids") {
-                        try { const list: unknown = JSON.parse(text); if (Array.isArray(list)) text = list.join(", "); } catch { /* Keep original field. */ }
-                      }
-                      if (key === "kind") text = text.replace(/^macos_app_/, "").replaceAll("_", " ");
-                      if (key === "scope" || key === "source_path") text = readablePath(text);
-                      return <div key={key}><dt>{label}</dt><dd>{key === "time_utc" && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (["macos_web", "browser_context", "browser_visits", "browser_downloads"].includes(sourceRecord.table)) {
-                      if (value == null || value === "" || key === "summary" ||
-                        (key === "recorded_path" && value === sourceRecord.fields.target_path)) return null;
-                      const label = key === "origin" && sourceRecord.table === "browser_context" ? "Recorded device origin" :
-                        key === "device_id" && sourceRecord.fields.kind === "macos_web_visit" ? "Originating browser client" :
-                        key === "time_utc" && sourceRecord.table === "browser_context" ? "Recorded time (UTC)" :
-                        webFields[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1).replaceAll("_", " ");
-                      let text = String(value);
-                      if (key === "url_chain") {
-                        try {
-                          const urls: unknown = JSON.parse(text);
-                          if (Array.isArray(urls)) return <div key={key}><dt>{label}</dt><dd>
-                            {urls.map((url, i) => <div key={i}><code>{i + 1} &middot; {String(url)}</code></div>)}
-                          </dd></div>;
-                        } catch { /* Preserve unrecognized data as text. */ }
-                      }
-                      if (["opened", "load_successful", "http_non_get", "synthesized"].includes(key) && [0, 1].includes(Number(value)))
-                        text = Number(value) ? "Yes" : "No";
-                      if (key === "source_path" || key === "scope") text = readablePath(text);
-                      return <div key={key}><dt>{label}</dt><dd>{!originalTimes && key.endsWith("_utc") ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (sourceRecord.table === "macos_startup") {
-                      if (value == null || value === "" || (key === "arguments" && value === "[]")
-                        || key === "summary" || key === "filename"
-                        || (key === "original_path" && value === sourceRecord.fields.configuration)) return null;
-                      const label = startupFields[key] ?? macFields[key] ?? key[0].toUpperCase() + key.slice(1);
-                      let text = String(value);
-                      if (["hidden", "allowed", "disabled"].includes(key)) text = Number(value) ? "Yes" : "No";
-                      if (key === "source_path" || key === "scope") text = readablePath(text);
-                      if (key === "arguments") {
-                        try {
-                          const args: unknown = JSON.parse(text);
-                          if (Array.isArray(args)) return <div key={key}><dt>{label}</dt><dd>
-                            {args.map((argument, i) => <div key={i}><code>{i} &middot; {String(argument)}</code></div>)}
-                          </dd></div>;
-                        } catch { /* Keep the stored text visible. */ }
-                      }
-                      return <div key={key}><dt>{label}</dt><dd>{text}</dd></div>;
-                    }
-                    if (sourceRecord.table === "macos_records" || sourceRecord.table === "macos_activity") {
-                      const activity = sourceRecord.table === "macos_activity";
-                      if (activity && ["undated", "unresolved", "summary"].includes(key)) return null;
-                      if (value === null || value === "" || (key === "original_time" && !originalTimes)) return null;
-                      const audit = Number(sourceRecord.fields.event_code) > 100 || String(sourceRecord.fields.kind).startsWith("macos_file_");
-                      const label = key === "security_type" ? "Security record"
-                        : key === "security_code" ? "Recorded result code"
-                        : key === "security_status" ? "Recorded result"
-                        : key === "security_path" ? "Assessed path"
-                        : key === "uid" && activity ? "Recorded user ID"
-                        : key === "source_locator" && activity ? "Record location"
-                        : key === "original_time" && activity && sourceRecord.fields.continuous_time && /^-?\d+$/.test(String(value)) ? "Unix time (ns)"
-                        : key === "uid" && audit ? "Audit user ID"
-                        : macFields[key] ?? key[0].toUpperCase() + key.slice(1);
-                      const text = originalTimes ? String(value) : key === "hidden" ? (Number(value) ? "Yes" : "No")
-                        : key === "status" ? (Number(value) === 0 ? "Success (0)" : "Failed (" + value + ")")
-                        : key === "scope" || key === "source_path" ? readablePath(String(value)) : String(value);
-                      return <div key={key}><dt>{label}</dt>
-                        <dd>{(key === "time_utc" || key === "estimated_utc") && !originalTimes ? <UtcText text={text} /> : text}</dd></div>;
-                    }
-                    if (["linux_containers", "linux_mounts", "linux_container_logs", "linux_persistence", "linux_cgroups", "linux_journal_containers"].includes(sourceRecord.table)
-                      || (sourceRecord.table === "linux_journal" && ["container_id", "container_name", "image", "identity_confidence", "identity_checks"].includes(key))) {
-                      const field = linuxSourceField(key, value, originalTimes);
-                      if (field === null) return null;
-                      return <div key={key}>
-                        <dt>{sourceRecord.fields.kind === "docker_local_log" && key === "line" ? "Frame number"
-                          : sourceRecord.fields.kind === "docker_local_log" && key === "fragment" ? "Partial record marker"
-                          : sourceRecord.fields.kind === "docker_local_log" && key === "original_time" ? "Unix time (ns)"
-                          : containerFields[key] ?? key.replaceAll("_", " ")}</dt>
-                        <dd>{field}</dd>
-                      </div>;
-                    }
-                    if (sourceRecord.table.startsWith("linux_") && key === "time_basis" && !value) return null;
-                    if (sourceRecord.table === "linux_audit" && key === "records" && typeof value === "string") {
-                      return (
-                        <div key={key}>
-                          <dt>Source lines</dt>
-                          <dd><AuditRecords key={sourceRecord.event_id} text={value} /></dd>
-                        </div>
-                      );
-                    }
-                    const text =
-                      value === null ? "NULL"
-                      : typeof value === "object" ? JSON.stringify(value)
-                      : String(value);
-                    return (
-                      <div key={key}>
-                        <dt>{key}</dt>
-                        <dd>{originalTimes ? text : <UtcText text={text} />}</dd>
-                      </div>
-                    );
-                  })}
-                </dl>
-                </>}
+                ) : (
+                  <RecordDetails key={sourceRecord.event_id} table={sourceRecord.table} fields={sourceRecord.fields}
+                    database={readablePath(sourceRecord.database)}
+                    reference={sourceRecord.row_reference} original={originalTimes} />
+                )}
               </aside>
             )}
           </section>

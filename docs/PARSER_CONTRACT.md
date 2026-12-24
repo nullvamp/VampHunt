@@ -17,8 +17,8 @@ both the portable sidecar and the embedded recovery copy. When upgrading it,
 keep `VERSION` in `parsers.rs`, `APPROVED_VAMPARSER_SHA256` in `jobs.rs` and
 the public release asset in sync.
 
-This source tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.23.1.
-The approved parser SHA-256 is `719ab27189feef99db9fd19c5251cacfa1a0471a97faab910967398eb2cb525f`.
+This source tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.24.0.
+The approved parser SHA-256 is `a567c49ce8a1e96944bbdcdc016615e2a4b2f6c94037dc3c5f357551e1cae622`.
 After a successful restart, VampHunt upgrades a recognized older parser
 from its embedded copy. It checks the existing bytes again before replacement.
 Other builds stay in place until the user chooses how to replace them.

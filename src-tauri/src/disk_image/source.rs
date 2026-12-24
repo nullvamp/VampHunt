@@ -341,6 +341,22 @@ impl Inputs {
         }
         Ok(parts)
     }
+    // Detect a changed selection between preview and a new reader opening the same path.
+    // This is a metadata check, never an acquisition hash.
+    pub(super) fn selection_stamp(&self) -> String {
+        let mut digest = Sha256::new();
+        for part in &self.files {
+            let name = part.path.as_os_str().as_encoded_bytes();
+            digest.update((name.len() as u64).to_le_bytes());
+            digest.update(name);
+            digest.update(part.len.to_le_bytes());
+            let nanos = part.modified.duration_since(SystemTime::UNIX_EPOCH)
+                .map(|t| t.as_nanos() as i128)
+                .unwrap_or_else(|e| -(e.duration().as_nanos() as i128));
+            digest.update(nanos.to_le_bytes());
+        }
+        format!("{:x}", digest.finalize())
+    }
     pub fn check_unchanged(&self) -> Result<()> {
         for item in &self.files {
             let end = item.file.metadata()?;

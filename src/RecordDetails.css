@@ -1,0 +1,123 @@
+.explorer-layout.with-source:has(.record-details) {
+  grid-template-columns: minmax(0,1fr) clamp(410px, 37vw, 610px);
+}
+.record-details {
+  --record-line: #282f3a;
+  --record-muted: #a7b2c5;
+  --record-accent: #c4b1ff;
+  font: var(--event-size,14px)/1.5 "Segoe UI", sans-serif;
+  color: #e1e5f0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.record-details section, .record-raw {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--record-line);
+}
+.record-details h4, .record-details summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 1.06em/1.45 "Segoe UI", sans-serif;
+  margin: 0 0 9px;
+}
+.record-details h4 svg, .record-details summary svg {
+  flex: none;
+  width: 1.05em;
+  height: 1.05em;
+  color: var(--record-accent);
+}
+.record-details p {
+  color: var(--record-muted);
+  font-size: max(13px,.94em);
+  line-height: 1.5;
+  margin: 8px 0 0;
+}
+.record-row, .record-property {
+  display: grid;
+  grid-template-columns: minmax(105px,32%) minmax(0,1fr);
+  gap: 10px;
+  padding: 4px 0;
+  align-items: start;
+}
+.record-row[data-wide="true"] { grid-template-columns: minmax(0,1fr); gap: 3px; }
+.record-row > span, .record-property > span, .record-origin { color: var(--record-muted); }
+.record-text, .record-origin bdi {
+  font: max(13px,.95em)/1.55 var(--vh-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.record-text time { white-space: normal; }
+.record-row[data-wide="true"] > .record-text, .record-list {
+  background: #0d1118;
+  border-radius: 4px;
+  border: 1px solid var(--record-line);
+  padding: 7px 10px;
+}
+.record-compare { table-layout: fixed; border-collapse: collapse; width: 100%; }
+.record-compare th, .record-compare td {
+  padding: 7px 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  vertical-align: top;
+  font: inherit;
+  white-space: normal;
+  border-bottom: 1px solid var(--record-line);
+}
+.record-compare th:first-child { width: 26%; padding-left: 0; }
+.record-compare thead th { color: var(--record-accent); font-weight: 600; }
+.record-compare tbody th, .record-compare td > span { color: var(--record-muted); }
+.record-compare time { display: inline-block; max-width: 14ch; }
+.record-list .record-list { border: 0; padding: 0; }
+.record-sequence { display:grid; grid-template-columns: 2.2em minmax(0,1fr); gap: 8px; padding: 5px 0; }
+.record-sequence > span { font-variant-numeric:tabular-nums; color: var(--record-accent); }
+.record-sequence + .record-sequence, .record-property + .record-property { border-top: 1px solid var(--record-line); }
+.record-details summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--record-accent);
+  font-size: max(13px,.96em);
+  font-weight: 500;
+  margin: 0;
+}
+.record-details > details[open] > summary, .record-fold[open] > summary { margin-bottom: 9px; }
+.record-details details:not([open]) > summary svg { transform: rotate(-90deg); }
+.record-details summary:hover { color: #e0d8ff; }
+.record-fold { padding: 6px 0; }
+.record-details button {
+  display: block;
+  font: 500 max(13px,var(--event-size,14px)) "Segoe UI",sans-serif;
+  color: var(--record-accent);
+  margin: 5px 0 0;
+  background: none;
+  border: none;
+  padding: 5px 0;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+.record-details button:hover { text-decoration: underline; }
+.record-origin { margin: 0 0 10px; border-bottom: 1px solid var(--record-line); }
+.record-origin bdi { display: block; color: #e1e5f0; margin-bottom: 7px; }
+.record-details .socket-addresses { overflow-x: auto; }
+@container (max-width: 450px) {
+  .record-details section, .record-raw { padding: 12px; }
+}
+@container (max-width: 370px) {
+  .record-row, .record-property { grid-template-columns: minmax(0,1fr); gap: 2px; }
+}
+@media (max-width: 960px) {
+  .explorer-layout.with-source:has(.record-details), .explorer-layout.with-source:has(.mft-details) {
+    grid-template-columns: minmax(0,1fr);
+    position: relative;
+  }
+  .explorer-layout.with-source .source-panel.source-panel-modern {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(480px,100%);
+    z-index: 4;
+  }
+}

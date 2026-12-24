@@ -3,7 +3,10 @@ mod background;
 mod cases;
 mod detections;
 mod disk_image;
+use disk_image::browser::lab;
 mod evidence;
+mod event_time;
+mod event_search;
 mod findings;
 mod investigation;
 mod jobs;
@@ -33,7 +36,8 @@ mod updates;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if native_picker::worker_requested()
+    if lab::worker_requested()
+        || native_picker::worker_requested()
         || disk_image::browser::worker_requested()
         || disk_image::worker_requested()
         || updates::portable::apply_if_requested()
@@ -42,6 +46,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(disk_image::browser::Sessions::default())
+        .manage(lab::Running::default())
         .manage(background::EventSearch::default())
         .manage(background::LeadSearch::default())
         .invoke_handler(tauri::generate_handler![
@@ -56,6 +61,12 @@ pub fn run() {
             evidence::inventory_evidence,
             evidence::restore_evidence,
             evidence::import_evidence,
+            lab::runtime::lab_runtime,
+            lab::run_lab,
+            lab::stop_lab,
+            lab::history::lab_history,
+            lab::history::lab_open,
+            lab::history::lab_export,
             disk_image::cancel_image_import,
             disk_image::browser::browse_image,
             disk_image::browser::tools::save_image_file,

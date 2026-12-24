@@ -309,6 +309,9 @@ int vh_browser_info(Browser *b, size_t index, BrowserInfo *out) {
         out->accessed_ns = m->atime_nano;
         if (m->type == TSK_FS_META_TYPE_LNK || reparse(f)) out->kind = 3;
         else if (m->type == TSK_FS_META_TYPE_DIR && !deleted) out->kind = 2;
+        else if (m->type == TSK_FS_META_TYPE_CHR || m->type == TSK_FS_META_TYPE_BLK ||
+                 m->type == TSK_FS_META_TYPE_FIFO || m->type == TSK_FS_META_TYPE_SOCK ||
+                 m->type == TSK_FS_META_TYPE_WHT) out->kind = 4; /* no regular file contents */
         else if (m->type == TSK_FS_META_TYPE_REG && m->size >= 0) {
             out->kind = 1;
             out->size = m->size;

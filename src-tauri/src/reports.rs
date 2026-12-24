@@ -611,7 +611,7 @@ fn write_matches(out: &mut impl Write, db: &Connection, ids: &[i64]) -> Result<(
             db.prepare(
                 "SELECT e.timestamp_utc, e.summary,e.source_database,e.source_table,cast(e.source_row_id as text)
             FROM detection_lead_events l JOIN events e ON e.id=l.event_id
-            WHERE l.lead_id=?1 ORDER BY e.timestamp_utc,e.id",
+            WHERE l.lead_id=?1 ORDER BY vh_ticks(e.timestamp_utc),e.id",
             )
             .map_err(|e| e.to_string())?,
         )
@@ -762,6 +762,7 @@ fn case_database_and_reports(case_path: &str) -> Result<(Connection, std::path::
     }
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| error.to_string())?;
+    crate::event_time::register(&db)?;
     Ok((db, reports))
 }
 
@@ -900,7 +901,7 @@ pub fn export_timeline_csv(case_path: String) -> Result<String, String> {
         .write_all(b"\xef\xbb\xbftimestamp_utc,artifact_type,event_type,host,user,path,process,summary,parser,source_database,source_table,source_row_id\r\n")
         .map_err(|error| error.to_string())?;
     let mut statement = db
-        .prepare("SELECT coalesce(timestamp_utc,''),artifact_type,event_type,coalesce(host,''),coalesce(user,''),coalesce(path,''),coalesce(process,''),summary,parser,source_database,source_table,source_row_id FROM events ORDER BY timestamp_utc IS NULL,timestamp_utc,id")
+        .prepare("SELECT coalesce(timestamp_utc,''),artifact_type,event_type,coalesce(host,''),coalesce(user,''),coalesce(path,''),coalesce(process,''),summary,parser,source_database,source_table,source_row_id FROM events ORDER BY vh_ticks(timestamp_utc) IS NULL,vh_ticks(timestamp_utc),id")
         .map_err(|error| error.to_string())?;
     let mut rows = statement.query([]).map_err(|error| error.to_string())?;
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
@@ -1006,6 +1007,7 @@ fn write_report(
     excluded_lead_ids: Vec<i64>,
     selected_lead_levels: Option<Vec<String>>,
 ) -> Result<String, String> {
+    crate::event_time::register(&db)?;
     let db = db.transaction().map_err(|e| e.to_string())?;
     let mut recovery_notes=reports.parent().map(disk_imports).unwrap_or_default();
     if has_table(&db,"linux_context")?{
@@ -1132,7 +1134,7 @@ fn write_report(
             }
             finding_count += 1;
             count_severity(&mut finding_severities, &severity);
-            let mut evidence=db.prepare("SELECT e.timestamp_utc,e.summary,coalesce(e.host,''),coalesce(e.user,''),coalesce(e.process,''),coalesce(e.path,''),e.source_database,e.source_table,e.source_row_id,e.id,e.event_type FROM events e JOIN finding_events fe ON fe.event_id=e.id WHERE fe.finding_id=?1 ORDER BY e.timestamp_utc").map_err(|e|e.to_string())?;
+            let mut evidence=db.prepare("SELECT e.timestamp_utc,e.summary,coalesce(e.host,''),coalesce(e.user,''),coalesce(e.process,''),coalesce(e.path,''),e.source_database,e.source_table,e.source_row_id,e.id,e.event_type FROM events e JOIN finding_events fe ON fe.event_id=e.id WHERE fe.finding_id=?1 ORDER BY vh_ticks(e.timestamp_utc)").map_err(|e|e.to_string())?;
             let items = evidence
                 .query_map([id], |r| {
                     Ok((

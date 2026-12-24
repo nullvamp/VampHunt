@@ -64,7 +64,7 @@ fn refresh_entities(tx: &rusqlite::Transaction<'_>, source_database: &str) -> Re
     .map_err(|error| error.to_string())?;
     tx.execute_batch(
         "INSERT INTO entities(entity_type,value,normalized_value,first_seen,last_seen,event_count)
-         SELECT values_used.kind,min(values_used.value),values_used.normalized_value,min(values_used.timestamp_utc),max(values_used.timestamp_utc),count(*)
+         SELECT values_used.kind,min(values_used.value),values_used.normalized_value,min(vh_utc(values_used.timestamp_utc)),max(vh_utc(values_used.timestamp_utc)),count(*)
          FROM (
            SELECT 'host' kind,host value,lower(host) normalized_value,timestamp_utc FROM events
              WHERE host IS NOT NULL AND host<>''
@@ -121,7 +121,7 @@ fn refresh_relationships(
     .map_err(|error| error.to_string())?;
     tx.execute_batch(
         "INSERT INTO relationships(source_type,source_value,target_type,target_value,relation,first_seen,last_seen,event_count)
-         SELECT 'user',min(user),'host',min(host),'logged_on',min(timestamp_utc),max(timestamp_utc),count(*)
+         SELECT 'user',min(user),'host',min(host),'logged_on',min(vh_utc(timestamp_utc)),max(vh_utc(timestamp_utc)),count(*)
          FROM events JOIN affected_relationships affected
            ON affected.source_type='user' AND affected.source_normalized=lower(events.user)
           AND affected.target_type='host' AND affected.target_normalized=lower(events.host)
@@ -130,7 +130,7 @@ fn refresh_relationships(
            AND event_type IN ('remote_logon','logon_success')
          GROUP BY lower(user),lower(host)
          UNION ALL
-         SELECT 'process',min(process),'path',min(path),'referenced',min(timestamp_utc),max(timestamp_utc),count(*)
+         SELECT 'process',min(process),'path',min(path),'referenced',min(vh_utc(timestamp_utc)),max(vh_utc(timestamp_utc)),count(*)
          FROM events JOIN affected_relationships affected
            ON affected.source_type='process' AND affected.source_normalized=lower(events.process)
           AND affected.target_type='path' AND affected.target_normalized=lower(events.path)
@@ -373,10 +373,10 @@ fn statements(parser: &str) -> Option<&'static [&'static str]> {
               ELSE 'SRUM '||TableName||' record'||coalesce(' · '||app,'') END,
             'srum_records',TableName||':'||RecordIndex,rid FROM usage"]),
         "recycle-bin" => Some(&["SELECT deletion_time,'recycle_bin','file_deleted',NULL,user_sid,original_path,NULL,original_filename||' deleted','recycle_bin_entries',rowid,rowid FROM source.recycle_bin_entries"]),
-        "lnk" => Some(&["SELECT Time_Access,'lnk','shortcut_accessed',Tracker_NetBIOS,NULL,Local_Path,NULL,Source_Name||' shortcut','LNK_Files',Source_Path,rowid FROM source.LNK_Files"]),
+        "lnk" => Some(&["SELECT Time_Access,'lnk',CASE WHEN Time_Access IS NULL THEN 'shortcut_record' ELSE 'shortcut_target_access' END,NULL,NULL,coalesce(Local_Path,Network_Share_Name),NULL,Source_Name||CASE WHEN Time_Access IS NULL THEN ' · shortcut' ELSE ' · target access time recorded in shortcut' END,'LNK_Files',Source_Path,rowid FROM source.LNK_Files"]),
         "jump-lists" => Some(&[
-            "SELECT Time_Access,'jump_list','recent_item',Tracker_NetBIOS,NULL,Local_Path,NULL,Source_Name||' recent item','Automatic_JumpLists',Source_Path||':'||entry_number,rowid FROM source.Automatic_JumpLists",
-            "SELECT NULL,'jump_list','recent_item',Tracker_NetBIOS,NULL,Local_Path,NULL,Source_Name||' custom destination','Custom_JumpLists',entry_id,rowid FROM source.Custom_JumpLists"
+            "SELECT Time_Access,'jump_list','recent_item',NULL,NULL,coalesce(nullif(Local_Path,''),DestList_Path,Network_Share_Name),NULL,Source_Name||' recent item','Automatic_JumpLists',Source_Path||':'||entry_number,rowid FROM source.Automatic_JumpLists",
+            "SELECT NULL,'jump_list','recent_item',NULL,NULL,coalesce(Local_Path,Network_Share_Name),NULL,Source_Name||' custom destination','Custom_JumpLists',entry_id,rowid FROM source.Custom_JumpLists"
         ]),
         _ => None,
     }
@@ -405,6 +405,7 @@ pub fn with_context(
     )
     .map_err(|error| error.to_string())?;
     schema(&db)?;
+    crate::event_time::register(&db)?;
     let has_source_rowid = db
         .prepare("PRAGMA table_info(events)")
         .map_err(|e| e.to_string())?
@@ -511,13 +512,33 @@ pub fn with_context(
     }
     let journal_details = parser == "linux-journal" && has_table("journal_recovery")?;
     let audit_details = parser == "linux-audit" && has_table("linux_audit_files")?;
+    if parser == "amcache" && has_table("amcache_entries")? {
+        queries[0]="SELECT key_written_utc,'amcache','application_inventory',NULL,NULL,coalesce(file_path,key_path),NULL,
+            kind||' · '||coalesce(name,file_path,key_path)||coalesce(' · '||program_name,'')||coalesce(' · '||publisher,'')||
+            coalesce(' · '||version,'')||coalesce(' · SHA-1 '||file_sha1,'')||
+            CASE WHEN key_written_utc IS NULL THEN '' ELSE ' · inventory key updated' END,
+            'amcache_entries',key_path,rowid FROM source.amcache_entries";
+    }
+    if parser=="prefetch" && db.prepare("SELECT run_times FROM source.prefetch_data LIMIT 0").is_ok() {
+        // The most recent run keeps its original reference. Do not double count
+        // the first slot, or equate the saved dates with the lifetime counter.
+        queries.push("SELECT j.value,'prefetch','program_execution',NULL,NULL,p.filename,p.executable_name,
+            coalesce(p.executable_name,p.filename)||' executed · earlier Prefetch run',
+            'prefetch_data',p.filename||':'||p.hash||':run:'||j.key,p.rowid
+            FROM source.prefetch_data p JOIN json_each(CASE WHEN json_valid(p.run_times) THEN p.run_times ELSE '[]' END) j
+            WHERE j.type='text' AND j.value<>'' AND j.key>0");
+    }
     if parser == "evtx" && has_table("evtx_activity")? {
         // Enrich in place. Rule links still use the original EVTX row ID.
         queries[0]="SELECT e.EventTimestampUTC,'evtx',coalesce(a.kind,'windows_event'),e.Computer,
-            CASE WHEN a.kind IN ('remote_logon','remote_logon_failed','logon_success','logon_failed','process_created','clipboard_change') THEN a.account ELSE e.UserID END,
-            CASE WHEN a.kind IN ('process_created','clipboard_change') AND json_valid(e.EventData)
-                THEN coalesce(json_extract(e.EventData,'$.Image'),json_extract(e.EventData,'$.NewProcessName')) END,
-            NULL,coalesce(a.summary||' · ','')||coalesce(e.Provider,'Unknown')||' event '||coalesce(e.EventID,'?'),
+            CASE WHEN a.kind IN ('remote_logon','remote_logon_failed','logon_success','logon_failed','process_created','clipboard_change','network_connection','explicit_credentials') THEN coalesce(a.account,e.UserID) ELSE e.UserID END,
+            CASE WHEN json_valid(e.EventData) THEN CASE
+                WHEN a.kind IN ('file_created','file_deleted') THEN json_extract(e.EventData,'$.TargetFilename')
+                WHEN a.kind='image_loaded' THEN json_extract(e.EventData,'$.ImageLoaded')
+                WHEN a.kind='script_block' THEN json_extract(e.EventData,'$.Path')
+                WHEN a.kind IN ('process_created','clipboard_change','network_connection','dns_query') THEN coalesce(json_extract(e.EventData,'$.Image'),json_extract(e.EventData,'$.NewProcessName')) END END,
+            CASE WHEN json_valid(e.EventData) AND a.kind IN ('network_connection','file_created','file_deleted','image_loaded','dns_query','registry_change') THEN json_extract(e.EventData,'$.Image') END,
+            coalesce(a.summary||' · ','')||coalesce(e.Provider,'Unknown')||' event '||coalesce(e.EventID,'?'),
             'evtx_events',e.SourceFile||':'||e.RecordID,e.rowid FROM source.evtx_events e
             LEFT JOIN source.evtx_activity a ON a.source_file=e.SourceFile AND a.record_id=e.RecordID";
     }
@@ -616,7 +637,8 @@ pub fn with_context(
     let network = parser == "registry"
         && has_table("registry_networks")?
         && has_table("registry_signatures")?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    crate::event_time::index(&tx)?;
     let mut inserted = 0;
     let source_host = context
         .filter(|s| {
@@ -640,10 +662,13 @@ pub fn with_context(
         }else{
             "SELECT timestamp_utc,artifact_type,event_type,coalesce(host,?3),user,path,process,summary,?1,?2,source_table,CAST(source_row_id AS TEXT),source_sql_rowid FROM normalized"
         };
-        let sql = format!("WITH normalized(timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_table,source_row_id,source_sql_rowid) AS ({query}) INSERT OR IGNORE INTO events(timestamp_utc,artifact_type,event_type,host,user,path,process,summary,parser,source_database,source_table,source_row_id,source_sql_rowid) {projection}");
+        let sql = format!("WITH normalized(timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_table,source_row_id,source_sql_rowid) AS ({query}) INSERT OR IGNORE INTO events(timestamp_utc,artifact_type,event_type,host,user,path,process,summary,parser,source_database,source_table,source_row_id,source_sql_rowid,utc_ticks) SELECT *,vh_ticks(timestamp_utc) FROM ({projection})");
         inserted += tx
             .execute(&sql, params![parser, source_database, source_host])
             .map_err(|e| format!("Could not normalize {parser}: {e}"))?;
+    }
+    if parser=="evtx" && tx.prepare("SELECT EventData FROM source.evtx_events LIMIT 0").is_ok(){
+        crate::event_search::index(&tx,&source_database)?;
     }
     if let Some(context) = context {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS linux_context(
@@ -772,7 +797,7 @@ pub fn with_context(
             tx.execute(&format!("WITH changed(value) AS (
                 SELECT DISTINCT lower({field}) FROM events WHERE source_database=?1 AND {field}<>''
             ) INSERT INTO entities(entity_type,value,normalized_value,first_seen,last_seen,event_count)
-                SELECT '{field}',min(e.{field}),c.value,min(e.timestamp_utc),max(e.timestamp_utc),count(*)
+                SELECT '{field}',min(e.{field}),c.value,min(vh_utc(e.timestamp_utc)),max(vh_utc(e.timestamp_utc)),count(*)
                 FROM changed c CROSS JOIN events e WHERE lower(e.{field})=c.value
                 GROUP BY c.value
                 ON CONFLICT(entity_type,normalized_value) DO UPDATE SET value=excluded.value,
@@ -1005,7 +1030,7 @@ pub fn with_context(
     }
     if parser == "srum" {
         tx.execute("INSERT INTO relationships(source_type,source_value,target_type,target_value,relation,first_seen,last_seen,event_count)
-            SELECT 'user',user,'application',coalesce(path,process),'network_usage',min(timestamp_utc),max(timestamp_utc),count(*)
+            SELECT 'user',user,'application',coalesce(path,process),'network_usage',min(vh_utc(timestamp_utc)),max(vh_utc(timestamp_utc)),count(*)
             FROM events WHERE event_type='srum_network' AND (user,coalesce(path,process)) IN
                 (SELECT user,coalesce(path,process) FROM events WHERE source_database=?1 AND user<>'' AND coalesce(path,process)<>'')
             GROUP BY user,coalesce(path,process)
@@ -1063,7 +1088,7 @@ pub fn with_context(
         tx.execute("INSERT INTO relationships(source_type,source_value,target_type,target_value,relation,first_seen,last_seen,event_count)
             SELECT 'user',user,'path',path,
               CASE WHEN source_table='registry_history' THEN 'profile_references' ELSE 'profile_contains' END,
-              min(timestamp_utc),max(timestamp_utc),count(*)
+              min(vh_utc(timestamp_utc)),max(vh_utc(timestamp_utc)),count(*)
             FROM events WHERE source_table IN ('powershell_history','browser_visits','registry_history','browser_items')
               AND user<>'' AND path<>'' AND (user,path) IN
                 (SELECT user,path FROM events WHERE source_database=?1 AND user<>'' AND path<>'')

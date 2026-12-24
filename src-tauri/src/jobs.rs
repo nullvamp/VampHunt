@@ -15,7 +15,7 @@ use std::{
 use walkdir::WalkDir;
 
 pub(crate) const APPROVED_VAMPARSER_SHA256: &str =
-    "719ab27189feef99db9fd19c5251cacfa1a0471a97faab910967398eb2cb525f";
+    "a567c49ce8a1e96944bbdcdc016615e2a4b2f6c94037dc3c5f357551e1cae622";
 
 static ACTIVE_JOBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CANCELLATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -811,50 +811,7 @@ fn execute_job(
         _ if stderr.is_empty() => "Vamparser exited with an error".to_string(),
         _ => stderr.clone(),
     };
-    let message = if status == "completed"
-        && matches!(
-            parser.as_str(),
-            "registry"
-                | "amcache"
-                | "shimcache-hive"
-                | "wmi"
-                | "ntfs-log"
-                | "windows-search"
-                | "timeline"
-                | "pca"
-                | "wer"
-                | "usn"
-                | "mft"
-                | "linux-auth"
-                | "linux-audit"
-                | "linux-journal"
-                | "linux-packages"
-                | "linux-network"
-                | "linux-files"
-                | "linux-sessions"
-                | "linux-access"
-                | "linux-container"
-                | "linux-container-log"
-                | "linux-persistence"
-                | "linux-processes"
-                | "macos-unified"
-                | "macos-fsevents"
-                | "macos-system"
-                | "macos-accounts"
-                | "macos-logins"
-                | "macos-access"
-                | "macos-network"
-                | "macos-files"
-                | "macos-apps"
-                | "macos-web"
-                | "browser-history"
-                | "macos-startup"
-                | "linux-system"
-                | "linux-history"
-                | "linux-cron"
-                | "linux-unit"
-        )
-        && !stderr.is_empty()
+    let message = if status == "completed" && !stderr.is_empty()
     {
         format!(
             "{message} · {}",

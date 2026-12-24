@@ -88,6 +88,48 @@ fn copy_and_hash(source: &Path, destination: &Path) -> Result<(u64, String), Str
     Ok((bytes, format!("{:x}", hash.finalize())))
 }
 
+// Publish only complete files. A path in EVIDENCE can already belong to the
+// collection, even if it has the same name as our own import manifest.
+fn publish_manifest(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    if path.try_exists()? {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing manifest directory"))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.error),
+    }
+}
+
+fn save_import_manifest(
+    destination: &Path,
+    audit: &Path,
+    imported: chrono::DateTime<Utc>,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let local = destination.join("evidence-import.json");
+    let saved_local = publish_manifest(&local, bytes)
+        .map_err(|e| format!("Could not save the import manifest: {e}"))?;
+    // Restore reads audit records in filename order. Keep simultaneous imports
+    // distinct and sortable, including when the system clock repeats a tick.
+    let stamp = imported.format("%Y%m%d-%H%M%S_%9f");
+    for n in 0..1000 {
+        let path = audit.join(format!("evidence-import-{stamp}-{n:03}.json"));
+        if publish_manifest(&path, bytes)
+            .map_err(|e| format!("Could not save the import audit record: {e}"))?
+        {
+            return Ok(if saved_local { local } else { path });
+        }
+    }
+    Err("Could not reserve a unique import audit filename.".into())
+}
+
 // Keep only the known Mac suffix when the analyst selects a startup file
 // or its containing directory. Never copy files outside the selection.
 fn mac_import_prefix(dir: &Path) -> Option<PathBuf> {
@@ -285,6 +327,7 @@ fn import_with_progress(
             reused: true,
         });
     }
+    let audit = audit_directory(&case)?;
     let base = source
         .file_name()
         .and_then(|v| v.to_str())
@@ -428,22 +471,17 @@ fn import_with_progress(
     if let Err(error) = copy_result {
         return Err(format!("Evidence import stopped after {files} files. The incomplete copy remains at {} for review. {error}",destination.display()));
     }
-    let manifest = destination.join("evidence-import.json");
-    let record = serde_json::json!({"source":source,"destination":destination,"imported_utc":Utc::now().to_rfc3339(),"files":files,"bytes":bytes,"items":records});
-    fs::write(
-        &manifest,
-        serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let audit = case.join("AUDIT").join(format!(
-        "evidence-import-{}.json",
-        Utc::now().format("%Y%m%d-%H%M%S")
-    ));
-    fs::write(
-        audit,
-        serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let imported = Utc::now();
+    let record = serde_json::json!({
+        "source": source,
+        "destination": destination,
+        "imported_utc": imported.to_rfc3339(),
+        "files": files,
+        "bytes": bytes,
+        "items": records,
+    });
+    let data = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    let manifest = save_import_manifest(&destination, &audit, imported, &data)?;
     Ok(EvidenceImport {
         path: crate::paths::display(&destination),
         files,
@@ -2468,6 +2506,70 @@ mod tests {
         header[28] = 6;
         assert!(artifact_type(Path::new("renamed"), &header).is_none());
         assert!(artifact_type(Path::new("SYSTEM.LOG"), b"regf").is_none());
+    }
+
+    #[test]
+    fn reimport_preserves_the_first_manifest_and_verifies_every_copy() {
+        let base = tempfile::tempdir().unwrap();
+        let new_case = |name: &str| {
+            crate::cases::create_case(
+                base.path().display().to_string(),
+                name.into(),
+                "Analyst".into(),
+            )
+            .unwrap()
+        };
+        let source = base.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sample.bin"), b"original bytes").unwrap();
+        let first =
+            import_evidence_blocking(new_case("First").path, source.display().to_string()).unwrap();
+        let name = "evidence-import.json";
+        assert_eq!(Path::new(&first.manifest), Path::new(&first.path).join(name));
+        let original = fs::read(&first.manifest).unwrap();
+
+        let case = new_case("Second");
+        let second = import_evidence_blocking(case.path.clone(), first.path).unwrap();
+        let copy = Path::new(&second.path);
+        assert_eq!(fs::read(&first.manifest).unwrap(), original);
+        assert_eq!(fs::read(copy.join(name)).unwrap(), original);
+        assert_eq!(fs::read_dir(copy).unwrap().count(), 2);
+        assert_eq!(second.files, 2);
+        let audit = Path::new(&second.manifest);
+        assert_eq!(audit.parent().unwrap(), Path::new(&case.path).join("AUDIT"));
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(audit).unwrap()).unwrap();
+        let items = record["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        for name in [name, "sample.bin"] {
+            let item = items.iter().find(|item| item["path"] == name).unwrap();
+            let bytes = fs::read(copy.join(name)).unwrap();
+            assert_eq!(item["bytes"], bytes.len() as u64);
+            assert_eq!(item["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        }
+        let restored = restore_evidence_blocking(case.path).unwrap().unwrap();
+        assert_eq!(restored.path, second.path);
+        assert!(restored.available);
+    }
+
+    #[test]
+    fn same_time_imports_keep_both_audits_and_existing_manifest_paths() {
+        let audit = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let file = first.path().join("evidence-import.json");
+        let folder = second.path().join("evidence-import.json");
+        fs::write(&file, b"collected data").unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("item"), b"nested data").unwrap();
+
+        let time = Utc::now();
+        let a = save_import_manifest(first.path(), audit.path(), time, b"first").unwrap();
+        let b = save_import_manifest(second.path(), audit.path(), time, b"second").unwrap();
+        assert!(a < b);
+        assert_eq!(fs::read(a).unwrap(), b"first");
+        assert_eq!(fs::read(b).unwrap(), b"second");
+        assert_eq!(fs::read(file).unwrap(), b"collected data");
+        assert_eq!(fs::read(folder.join("item")).unwrap(), b"nested data");
     }
 
     #[test]

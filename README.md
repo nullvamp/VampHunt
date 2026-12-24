@@ -390,6 +390,17 @@ so the list travels with a case backup. For older cases, VampHunt can recover
 progress from import records, job history and normalized data. Use **Refresh
 inventory** on Evidence if you need to rebuild an older case's artifact list.
 
+### Script Lab
+
+Run PowerShell 7, Bash, Zsh or Python in a disposable Linux VM on Windows x64.
+The Windows release includes the runtime. Enable Windows Hypervisor Platform
+and CPU virtualization to run scripts. No guest installation is required.
+Read a collected folder or a volume inside a disk image, including before
+import. Read EVTX logs, registry hives and Apple property lists directly.
+Case helpers expose parsed events, MFT timestamps, registry values,
+relationships and rule matches. Read-only SQL also works without the VM.
+See [Script Lab](docs/SCRIPT_LAB.md) for setup, examples and evidence handling.
+
 ### Reviewing large cases
 
 **Event explorer** loads one page at a time. Filter choices load the first time
@@ -579,7 +590,7 @@ replacement for the original acquisition or its chain-of-custody records.
 VampHunt uses Tauri 2, Rust, React and TypeScript. On Windows, install Node.js,
 Rust through rustup, the Visual Studio C++ desktop build tools and WebView2.
 
-This tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.23.1. Place the approved build at
+This tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.24.0. Place the approved build at
 `src-tauri/binaries/vamparser-x86_64-pc-windows-msvc.exe`.
 For development builds from source, review the resulting binary and set
 `APPROVED_VAMPARSER_SHA256` to its hash before compiling VampHunt.
@@ -600,6 +611,9 @@ To run the tests, use a Node.js version that supports TypeScript directly.
 node --test tests/*.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
 ```
+
+After a Windows release build, run `node --test tests/scriptLab.integration.mjs`
+with Node 24 and Windows Hypervisor Platform enabled to check every template against the compiled reader.
 
 See [workflow validation](docs/WORKFLOW_VALIDATION.md) for the Windows
 collection test and [release instructions](docs/RELEASING.md) for packaging.

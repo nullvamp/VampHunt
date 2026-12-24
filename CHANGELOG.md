@@ -1,3 +1,48 @@
+# VampHunt v0.6.0 — Script Lab
+
+You can now run your own scripts against a collected folder or a disk image before importing it. This release also makes Windows event logs easier to search and includes **Vamparser 0.24.0**.
+
+### ![][terminal] Script Lab
+
+- Open **Tools → Script Lab**. Pick a folder or an image volume, then write a script in PowerShell 7, Bash, Zsh or Python. Start with **Count files** or **Search text** under **Templates**.
+- Read Windows event logs, Registry hives and Apple property lists directly. Check saved rule matches from a script or use read-only SQL to search case events and connections.
+- See which files the script couldn't read, export results to CSV or add a row to your finding notes. Open **History** to reuse a script.
+
+Scripts run in a temporary Linux VM with read-only access to the selected evidence and no network connection. The runtime comes with VampHunt. Enable **Windows Hypervisor Platform** and CPU virtualization to run scripts. SQL works without the VM.
+
+### ![][inspect] Event explorer
+
+- Search Windows logs for command lines, PowerShell script text, IP addresses, ports, DNS queries and file hashes. This also works in existing cases with the saved event data.
+- Records now group timestamps, processes, accounts, connections and file paths. Expand **Source and original fields** to check the values as they were recorded.
+
+### ![][events] Windows artifacts
+
+- **Prefetch** now shows earlier runs on the timeline alongside the most recent one.
+- **Sysmon** events now show DNS queries, network connections, loaded modules, Registry changes and file creation or deletion.
+- **PowerShell** script blocks (event 4104) now show the script text and path when available.
+- **Amcache** links a file to its program when the ID matches a single entry.
+- **Shortcuts and Jump Lists** show arguments and working folders. Jump Lists also show pinned items when recorded.
+
+### ![][folder] Linux, macOS and browser artifacts
+
+- Linux records group login details, running processes and container activity. Socket records now label the local and peer ports separately.
+- macOS records group app permissions, startup items and file activity. Trash records show where **Put Back** would restore a file when that path is available.
+- Browser downloads show the destination, final URL, referrer and bytes received when recorded.
+- In Script Lab, use the templates to find Linux authentication logs, including rotated copies, or read macOS property lists in XML or binary format.
+
+### ![][fixes] Fixes
+
+- Fixed the order of events recorded in different time zones or fractions of a second apart.
+- Repeated imports now keep separate audit records and preserve any existing `evidence-import.json` file.
+
+### ![][updates] Installing the update
+
+**Already using VampHunt?** Open **Updates → Check for updates**, then choose **Download** and **Restart and update**.
+
+**First install?** Extract `VampHunt-v0.6.0-windows-x64.zip` into a writable folder and run `VampHunt.exe`.
+
+[terminal]: docs/release-icons/terminal.svg
+
 # VampHunt v0.5.0
 
 Open a disk image in **Evidence** and browse it before deciding what to import. VampHunt now reads Windows, Linux and macOS collections with Vamparser 0.23.0.

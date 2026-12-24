@@ -1,0 +1,38 @@
+#!/bin/sh
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=1777,size=128m tmpfs /tmp
+mkdir -p /dev/shm
+mount -t tmpfs -o mode=1777,size=64m tmpfs /dev/shm
+mount -t tmpfs -o size=384m,mode=700,uid=1000,gid=1000 tmpfs /work
+insmod /fuse.ko
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off DOTNET_EnableDiagnostics=0
+export HOME=/work LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC
+for n in $(seq 1 100); do
+ [ -c /dev/vport0p1 ] && break
+ sleep 0.05
+done
+exec /usr/bin/python3 -ISc '
+import os,sys,traceback,base64
+f=open("/dev/vport0p1","r+b",buffering=0)
+def send(line):
+ data=memoryview(line+b"\n")
+ while data:data=data[f.write(data):]
+def recv():
+ buf=bytearray()
+ while len(buf)<16777216:
+  b=f.read(65536)
+  if not b:raise EOFError()
+  buf.extend(b)
+  if b.endswith(b"\n"):return buf
+ raise ValueError("oversize")
+send(b"VHREADY1")
+try:exec(compile(base64.b64decode(recv()),"runner","exec"))
+except BaseException:send(b"FAIL "+base64.b64encode(traceback.format_exc().encode()))
+os.sync()
+os.execv("/sbin/poweroff",["poweroff","-f"])
+'
+
+
