@@ -10,6 +10,11 @@ import {
   Check,
   ExternalLink,
   FileText,
+  FileStack,
+  FolderSearch,
+  ScanLine,
+  FileClock,
+  Eye,
   FolderOpen,
   HardDrive,
   LoaderCircle,
@@ -25,6 +30,8 @@ import {
   X,
 } from "lucide-react";
 import "./styles.css";
+import { Feedback, OptionSwitch, type Tone, type Notice } from "./Feedback";
+import { discoveryNotice, imageHint, importFailure, savedInventoryNotice } from "./evidenceFeedback";
 import { LinuxContext, SocketAddresses, type HostContext } from "./LinuxContext";
 import { ExitConfirmation } from "./ExitConfirmation";
 import { type Artifact, parserApplies, parserInputs, matchingArtifacts } from "./artifacts";
@@ -363,7 +370,9 @@ function ImageDetails({ image }: { image: DiskImage }) {
       </summary>
       <p>{image.source} · {humanSize(image.source_bytes)} on disk · {humanSize(image.virtual_bytes)} virtual · <UtcTime value={image.imported_utc}/></p>
       {verified && <section className="media-check">
-        <strong>{verified.embedded_match ? "Acquisition hashes matched" : "Media read successfully · No acquisition hash stored"}</strong>
+        <Feedback compact tone={verified.embedded_match == null ? "info" : verified.embedded_match ? "success" : "error"}>
+          {verified.embedded_match == null ? "No acquisition hash stored" : verified.embedded_match ? "Acquisition hashes matched" : "Acquisition hash mismatch"}
+        </Feedback>
         <code>Media SHA-256 {verified.media_sha256}</code>
       </section>}
       {parts.length < 2 ? <code>File SHA-256 {image.sha256}</code> : <details className="disk-parts">
@@ -381,7 +390,7 @@ function ImageDetails({ image }: { image: DiskImage }) {
       {image.volumes.map((v) => <div key={v.folder}>
         <strong>{v.folder}</strong><span>{v.filesystem}{v.label && " · " + v.label}</span>
         <span>Byte offset {v.offset.toLocaleString()}</span>
-        <span>{v.issue ?? `${v.files.toLocaleString()} files · ${v.skipped.toLocaleString()} entries skipped`}</span>
+        <span className={v.issue || v.skipped ? "warning" : undefined}>{v.issue ?? `${v.files.toLocaleString()} files · ${v.skipped.toLocaleString()} entries skipped`}</span>
         {v.recovery?.requested.deleted && <span className="recovery-line">{v.recovery.deleted_files.toLocaleString()} deleted files recovered · {v.recovery.metadata_only.toLocaleString()} records with metadata only</span>}
         {v.recovery?.requested.unallocated && <span className="recovery-line">{humanSize(v.recovery.free_bytes)} of free space saved for YARA · {v.recovery.carved.toLocaleString()} files found by signature</span>}
         {v.recovery?.warnings.map(w => <span className="recovery-line warning" key={w}>{w}</span>)}
@@ -431,6 +440,8 @@ function PathField({
     <div className="path-field">
       <input
         autoFocus={autoFocus}
+        aria-label={placeholder}
+        title={readablePath(value)}
         value={readablePath(value)}
         placeholder={placeholder}
         disabled={disabled}
@@ -613,14 +624,14 @@ function EvidenceTable({ inventory, busy, ready, onParse }: {
   const format = (value: number) => value.toLocaleString();
   const found = Object.values(inventory.detected).reduce((n, count) => n + count, 0);
   return <>
-    {inventory.truncated && <p className="artifact-note" role="status">
+    {inventory.truncated && <Feedback tone="warning">
       Showing {format(inventory.artifacts.length)} of {format(found)} artifacts.
       Refresh inventory on older cases before parsing. Folder jobs scan the entire collection.
-    </p>}
-    {!!manual.size && <p className="artifact-note">
+    </Feedback>}
+    {!!manual.size && <Feedback tone="info">
       {manual.size.toLocaleString()} {manual.size === 1 ? "file is" : "files are"} outside the automatic parser selection
       {system && system !== "Unknown" ? " (" + system + ")" : ""}. Use Manual to parse a file separately.
-    </p>}
+    </Feedback>}
     <div className="artifact-tools">
       <label><Search size={15} /><input type="search" placeholder="Find a path or artifact type"
         aria-label="Find a path or artifact type" value={search}
@@ -691,9 +702,16 @@ function App() {
     validated: boolean;
     parsed: boolean;
   } | null>(null);
-  const [message, setMessage] = useState("Create or open a case to begin.");
+  const [notice, setNotice] = useState<(Notice & { scope: View | "parser" | "app" })>();
   const [working, setBusy] = useState(false);
   const [view, setView] = useState<View>("case");
+  function notify(tone: Tone, text: string, scope: View | "parser" | "app" = view) {
+    setNotice({ tone, text, scope });
+  }
+  const showError = (text: string) => notify("error", text);
+  function dismissNotice() {
+    setNotice(undefined);
+  }
   const [browseSource, setBrowseSource] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [relationships, setRelationships] = useState<Relationship[] | null>(null);
@@ -868,9 +886,11 @@ function App() {
           },100);
         }
         restored = true;
-        setMessage(result==="restored"?"Update failed. Previous version restored.":"Update complete. Workspace restored.");
-      }catch(e){setMessage("Could not resume after updating. "+String(e));}
-      finally {
+        notify(result === "restored" ? "warning" : "success",
+          result === "restored" ? "Update failed. Previous version restored." : "Update complete. Workspace restored.", "app");
+      } catch (e) {
+        notify("error", "Could not resume after updating. " + String(e), "app");
+      } finally {
         if (!stopped) {
           // An offline case can prevent restoration even when the app started successfully.
           try {
@@ -878,7 +898,7 @@ function App() {
             if (restored) localStorage.removeItem(key);
             await updates.refreshParser();
           } catch (error) {
-            setMessage("Could not confirm the update. " + String(error));
+            notify("error", "Could not confirm the update. " + String(error), "app");
           }
           setRestarting(false);
         }
@@ -948,7 +968,7 @@ function App() {
           );
         }
       } catch (error) {
-        if (!stopped) setMessage(String(error));
+        if (!stopped) notify("error", String(error), "parser");
       }
       if (!stopped) {
         timer = window.setTimeout(() => void refresh(casePath), activeJobId ? 700 : 10000);
@@ -1025,12 +1045,15 @@ function App() {
   async function refreshFindings() {
     if (!activeCase) return;
     try {
-      setFindings(
-        await invoke<Finding[]>("list_findings", { casePath: activeCase.path }),
-      );
+      const items = await invoke<Finding[]>("list_findings", { casePath: activeCase.path });
+      if (currentCase.current !== activeCase) return false;
+      setFindings(items);
+      return true;
     } catch (error) {
+      if (currentCase.current !== activeCase) return false;
       setFindings([]);
-      setMessage(String(error));
+      showError(String(error));
+      return false;
     }
   }
   async function previewSystem() {
@@ -1044,13 +1067,13 @@ function App() {
       });
       if (currentCase.current !== activeCase) return;
       setPreview({ path: scanPath, profile });
-      setMessage(
+      notify(profile.system === "Unknown" ? "warning" : "success",
         `Evidence OS · ${profile.system}. ${profile.evtx.toLocaleString()} EVTX files and ${profile.mft.toLocaleString()} MFT files. No rules were run.`,
       );
     } catch (error) {
       if (currentCase.current === activeCase) {
         setScanError(String(error));
-        setMessage("Could not check the evidence OS.");
+        dismissNotice();
       }
     } finally {
       setPreviewing(false);
@@ -1062,7 +1085,7 @@ function App() {
     setScanError("");
     setScanStage("Starting scan");
     let finished = false;
-    setMessage("Checking the selected evidence and choosing compatible rules…");
+    notify("progress", "Checking the selected evidence and choosing compatible rules…");
     try {
       const onProgress = new Channel<string>((stage) => {
         if (!finished && currentCase.current === activeCase) setScanStage(stage);
@@ -1078,7 +1101,7 @@ function App() {
       setLastScan({ path: scanPath, result });
       setPreview(null);
       const issues = result.folders?.reduce((n, f) => n + f.issue_count, 0) ?? 0;
-      setMessage(
+      notify(issues ? "warning" : "success",
         `Analysis completed. ${result.total_new_leads.toLocaleString()} new leads from ${result.files_considered.toLocaleString()} files. ` +
         (result.yara.excluded
           ? `${result.yara.excluded.toLocaleString()} YARA rules excluded by OS.`
@@ -1088,7 +1111,7 @@ function App() {
     } catch (error) {
       if (currentCase.current === activeCase) {
         setScanError(String(error));
-        setMessage("Analysis stopped. Review the error in Rule matches.");
+        dismissNotice();
       }
     } finally {
       finished = true;
@@ -1111,10 +1134,9 @@ function App() {
       setFindingTitle("");
       setFindingNotes("");
       setSelectedEvents([]);
-      await refreshFindings();
-      setMessage("Finding created with supporting events.");
+      if (await refreshFindings()) notify("success", "Finding created with supporting events.");
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     }
   }
   async function generateReport() {
@@ -1135,10 +1157,9 @@ function App() {
           ? reportSeverities.filter(level => level !== "Unknown" || leadCounts?.levels.Unknown)
           : [],
       });
-      await refreshGeneratedReports();
-      setMessage(`Report saved: ${path}`);
+      if (await refreshGeneratedReports()) notify("success", `Report saved: ${path}`);
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1149,9 +1170,12 @@ function App() {
       const reports = await invoke<GeneratedReport[]>("list_generated_reports", {
         casePath: activeCase.path,
       });
-      if (currentCase.current === activeCase) setGeneratedReports(reports);
+      if (currentCase.current !== activeCase) return false;
+      setGeneratedReports(reports);
+      return true;
     } catch (error) {
-      setMessage(String(error));
+      if (currentCase.current === activeCase) notify("error", String(error), "report");
+      return false;
     }
   }
   async function loadReport(tab: ReportTab = reportTab) {
@@ -1169,7 +1193,7 @@ function App() {
       setFindings(allFindings);
       setGeneratedReports(allReports);
     } catch (error) {
-      setMessage(String(error));
+      if (currentCase.current === activeCase) notify("error", String(error), "report");
     }
   }
   function rememberCase(value: CaseSummary) {
@@ -1201,7 +1225,7 @@ function App() {
     let reports: GeneratedReport[] = [];
     const unavailable: string[] = [];
     if (restore) {
-      setMessage("Loading saved investigation…");
+      notify("progress", "Loading saved investigation…");
       const [evidence, jobs, overview, outputs] = await Promise.allSettled([
         invoke<SavedEvidence | null>("restore_evidence", args),
         invoke<ParserJob[]>("list_parser_jobs", args),
@@ -1248,14 +1272,19 @@ function App() {
         : null,
     );
     setEvidencePath(path);
-    setMessage(
+    notify(unavailable.length ? "warning" : "success",
       `${restore ? "Opened" : "Created"} ${value.id}` +
       (unavailable.length ? `. Could not load ${unavailable.join(", ")}.` : ""),
     );
   }
 
   function changeEvidencePath(path: string) {
-    if (path !== evidencePath) {setRecoverFree(false);setCompact(false);setIncludeDisk(false);}
+    if (path !== evidencePath) {
+      setRecoverFree(false);
+      setCompact(false);
+      setIncludeDisk(false);
+      if (notice?.scope === "evidence" || notice?.scope === "parser") dismissNotice();
+    }
     setEvidencePath(path);
     setScanError("");
     setParserError(undefined);
@@ -1268,10 +1297,9 @@ function App() {
       const path = await invoke<string>("export_timeline_csv", {
         casePath: activeCase.path,
       });
-      await refreshGeneratedReports();
-      setMessage(`Timeline CSV saved: ${path}`);
+      if (await refreshGeneratedReports()) notify("success", `Timeline CSV saved: ${path}`);
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1283,9 +1311,9 @@ function App() {
         casePath: activeCase.path,
         reportPath: item.path,
       });
-      setMessage(`Opened ${item.name}.`);
+      notify("success", `Opened ${item.name}.`);
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     }
   }
   async function revealGeneratedReport(item: GeneratedReport) {
@@ -1295,9 +1323,9 @@ function App() {
         casePath: activeCase.path,
         reportPath: item.path,
       });
-      setMessage(`Showing ${item.name} in Explorer.`);
+      notify("success", `Showing ${item.name} in Explorer.`);
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     }
   }
   function requestReportDeletion(item: GeneratedReport) {
@@ -1323,7 +1351,7 @@ function App() {
         current.filter((item) => item.path !== target.path),
       );
       setReportToDelete(null);
-      setMessage(`Deleted ${target.name}.`);
+      notify("success", `Deleted ${target.name}.`);
     } catch (error) {
       setReportDeleteError(String(error));
     } finally {
@@ -1347,10 +1375,9 @@ function App() {
         id,
         status,
       });
-      await refreshFindings();
-      setMessage(`Finding marked ${status}.`);
+      if (await refreshFindings()) notify("success", `Finding marked ${status}.`);
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     }
   }
   const toggleEvent = useCallback((id: number) => {
@@ -1372,7 +1399,7 @@ function App() {
         setSourceRecord(record);
       }
     } catch (error) {
-      if (request === sourceRequest.current) setMessage(String(error));
+      if (request === sourceRequest.current) setNotice({ tone: "error", text: String(error), scope: "explorer" });
     }
   }, [activeCase]);
 
@@ -1401,7 +1428,7 @@ function App() {
       setOpenPath(result.path);
       setCaseAction("none");
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1417,7 +1444,7 @@ function App() {
       rememberCase(result);
       setCaseAction("none");
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1433,7 +1460,7 @@ function App() {
       const onProgress = new Channel<ImageProgress>((p) => {
         if (reading) setImageProgress(p);
       });
-      setMessage(
+      notify("progress",
         reviewingSavedEvidence
           ? "Refreshing the artifact list from case evidence…"
           : selectingImage ? "Checking the disk layout…" : "Copying evidence into the active case and recording SHA-256 values...",
@@ -1451,7 +1478,7 @@ function App() {
       const directory = imported?.path ?? evidencePath;
       if (imported && selectingImage) {
         setEvidencePath(directory);
-        setMessage("Looking for artifacts in the extracted files…");
+        notify("progress", "Looking for artifacts in the extracted files…");
       }
       const result = await invoke<Inventory>("inventory_evidence", {
         casePath: directory,
@@ -1459,7 +1486,7 @@ function App() {
       });
       if (!result.has_readable_evidence) {
         if (evidence) setSavedEvidence({ ...evidence, available: false });
-        setMessage("No readable evidence files found. Choose a folder containing collected files.");
+        showError("No readable evidence files found. Choose a folder containing collected files.");
         return;
       }
       setEvidencePath(directory);
@@ -1468,16 +1495,14 @@ function App() {
       setSavedEvidence({ path: directory, inventory: result, available: true });
       localStorage.setItem(`vamphunt:evidence:${activeCase.path}`, directory);
       const source = imported && !imported.reused
-        ? `Imported and hashed ${imported.files.toLocaleString()} files (${humanSize(imported.bytes)}).`
-        : "Using case evidence.";
-      setMessage(
-        `${source} ${Object.values(result.detected).reduce((n, count) => n + count, 0).toLocaleString()} supported artifacts found.` +
-        (result.unreadable ? ` ${result.unreadable.toLocaleString()} files could not be read.` : "") +
-        (result.save_warning ? ` ${result.save_warning}` : ""),
-      );
+        ? `Imported and hashed ${imported.files.toLocaleString()} ${imported.files === 1 ? "file" : "files"} (${humanSize(imported.bytes)}).`
+        : reviewingSavedEvidence ? "Inventory refreshed." : "Case evidence scanned.";
+      const resultNotice = discoveryNotice(result, source);
+      notify(resultNotice.tone, resultNotice.text);
     } catch (error) {
       if (evidence) setSavedEvidence({ ...evidence, available: false });
-      setMessage(String(error));
+      const failure = importFailure(error);
+      notify(failure.tone, failure.text);
     } finally {
       reading = false;
       setImageProgress(null);
@@ -1488,24 +1513,25 @@ function App() {
 
   async function runParser(item: Artifact) {
     if (!activeCase) {
-      setMessage("Create or open a case first.");
+      notify("warning", "Create or open a case first.");
       return;
     }
     setBusy(true);
     setParserError(undefined);
-    setMessage(`Running ${item.parser}…`);
+    notify("progress", `Running ${item.parser}…`, "parser");
     try {
       const result = await executeParser(item);
       if (result.status === "completed") await refreshOverview(activeCase);
-      setMessage(
+      notify(result.status === "completed" ? "success" : result.status === "cancelled" ? "warning" : "error",
         result.status === "completed"
           ? `Completed and normalized: ${result.output}`
           : result.status === "cancelled"
             ? "Parser cancelled."
             : "Parser failed. Review the case audit record.",
+        "parser",
       );
     } catch (error) {
-      setMessage(String(error));
+      notify("error", String(error), "parser");
     } finally {
       setBusy(false);
     }
@@ -1544,9 +1570,9 @@ function App() {
       const reason = String(error);
       if (reason.includes("not a VampHunt case")) {
         forgetRecentCase(item);
-        setMessage(`Removed unavailable ${item.name} from Recent cases.`);
+        notify("warning", `Removed unavailable ${item.name} from Recent cases.`);
       } else {
-        setMessage(reason);
+        showError(reason);
       }
     } finally {
       setBusy(false);
@@ -1581,7 +1607,7 @@ function App() {
         setView("case");
       }
       setCaseToDelete(null);
-      setMessage(`Deleted ${target.name}.`);
+      notify("success", `Deleted ${target.name}.`);
     } catch (error) {
       const reason = String(error);
       if (reason.includes("case folder no longer exists")) {
@@ -1592,7 +1618,7 @@ function App() {
           setView("case");
         }
         setCaseToDelete(null);
-        setMessage(`Removed missing ${target.name} from Recent cases.`);
+        notify("warning", `Removed missing ${target.name} from Recent cases.`);
       } else {
         setDeleteError(reason);
       }
@@ -1672,17 +1698,17 @@ function App() {
   async function backupCase() {
     if (!activeCase) return;
     setBusy(true);
-    setMessage("Creating and verifying the case backup...");
+    notify("progress", "Creating and verifying the case backup...");
     try {
       const result = await invoke<ArchiveResult>("export_case", {
         casePath: activeCase.path,
         destination: backupDirectory,
       });
-      setMessage(
+      notify("success",
         `Backup saved: ${result.path} · ${result.files.toLocaleString()} files · ${humanSize(result.bytes)} · SHA-256 ${result.sha256}`,
       );
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1690,7 +1716,7 @@ function App() {
 
   async function importCase() {
     setBusy(true);
-    setMessage("Verifying and importing the case backup...");
+    notify("progress", "Verifying and importing the case backup...");
     try {
       const result = await invoke<CaseSummary>("import_case", {
         archivePath: importPath,
@@ -1701,7 +1727,7 @@ function App() {
       setOpenPath(result.path);
       setCaseAction("none");
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     } finally {
       setBusy(false);
     }
@@ -1714,9 +1740,9 @@ function App() {
         casePath: activeCase.path,
         jobId: activeJobId,
       });
-      setMessage("Stopping the current parser job...");
+      notify("progress", "Stopping the current parser job...", "parser");
     } catch (error) {
-      setMessage(String(error));
+      showError(String(error));
     }
   }
 
@@ -1725,7 +1751,7 @@ function App() {
     const task = retry && retryable.get(retry);
     const tasks = retry ? (task ? [task] : []) : parserTasks;
     if (!tasks.length) {
-      setMessage("No supported artifacts are ready to parse.");
+      notify("warning", "No supported artifacts are ready to parse.", "parser");
       return;
     }
     setBatchRunning(true);
@@ -1737,7 +1763,7 @@ function App() {
     try {
       for (let index = 0; index < tasks.length; index += 1) {
         const task = tasks[index];
-        setMessage(`Parsing ${index + 1} of ${tasks.length}: ${task.kind}`);
+        notify("progress", `Parsing ${index + 1} of ${tasks.length}: ${task.kind}`, "parser");
         try {
           const result = await executeParser(
             task,
@@ -1756,11 +1782,12 @@ function App() {
       const suffix = failed.length
         ? ` ${failed.length} failed. Open Parser jobs to review the errors.`
         : "";
-      setMessage(
+      notify(failed.length ? "error" : cancelled ? "warning" : "success",
         `${completed} parser ${completed === 1 ? "job" : "jobs"} completed.${suffix}${cancelled ? " Batch cancelled." : ""}`,
+        "parser",
       );
     } catch (error) {
-      setMessage(String(error));
+      notify("error", String(error), "parser");
     } finally {
       setBatchRunning(false);
     }
@@ -1811,6 +1838,10 @@ function App() {
   const reviewingSavedEvidence = !!evidence || (!!restored?.validated && restored.path === evidencePath);
   const selectingImage = !reviewingSavedEvidence && /\.(vmdk|a?vhdx?|ex?01|img|raw|dd)$/i.test(evidencePath.trim());
   const imageSource = selectingImage ? evidencePath.trim() : inventory?.disk_image?.source;
+  const hint = selectingImage ? imageHint(evidencePath, true) : "";
+  const inventoryNotice = reviewingSavedEvidence && !validating
+    ? savedInventoryNotice(evidence?.available !== false && (!inventory || inventory.has_readable_evidence), inventory)
+    : undefined;
   function exploreImage() {
     setBrowseSource(imageSource ?? "");
     setView("image");
@@ -1826,6 +1857,20 @@ function App() {
     activeCase &&
       ((overview?.events ?? 0) > 0 ||
         jobs.some((job) => job.status === "completed" && job.normalized_events > 0)),
+  );
+
+  const activeNotice = notice && (
+    notice.scope === view || notice.scope === "app" ||
+    (notice.scope === "parser" && (view === "evidence" || view === "jobs"))
+  ) ? notice : undefined;
+  const runningElsewhere = activeJob?.status === "running" && view !== "jobs" && view !== "image";
+  const feedback = runningElsewhere ? (
+    <Feedback tone="progress">{activeJob.parser} · {activeJob.message}</Feedback>
+  ) : activeNotice && !(activeNotice.tone === "progress" &&
+      ((view === "jobs" && running) || (view === "detections" && scanStage))) && (
+    <Feedback tone={activeNotice.tone} onDismiss={activeNotice.tone === "progress" ? undefined : dismissNotice}>
+      {readablePath(activeNotice.text)}
+    </Feedback>
   );
 
   function selectStage(stage: Stage) {
@@ -1937,6 +1982,7 @@ function App() {
               onClick={() => {
                 currentCase.current = null;
                 setActiveCase(null);
+                dismissNotice();
                 setView("case");
               }}
             >
@@ -1950,13 +1996,13 @@ function App() {
         {!activeCase && (
           <section className="case-launcher">
             <div className="launcher-actions">
-              <button onClick={() => setCaseAction("create")}>
+              <button onClick={() => { dismissNotice(); setCaseAction("create"); }}>
                 Create case
               </button>
-              <button onClick={() => setCaseAction("open")}>
+              <button onClick={() => { dismissNotice(); setCaseAction("open"); }}>
                 Open case folder
               </button>
-              <button onClick={() => setCaseAction("import")}>
+              <button onClick={() => { dismissNotice(); setCaseAction("import"); }}>
                 Import backup
               </button>
             </div>
@@ -2002,7 +2048,7 @@ function App() {
                     className="dialog-close"
                     aria-label="Close"
                     title="Close"
-                    onClick={() => setCaseAction("none")}
+                    onClick={() => { dismissNotice(); setCaseAction("none"); }}
                   >
                     <X size={16} strokeWidth={1.5} />
                   </button>
@@ -2026,7 +2072,7 @@ function App() {
                         placeholder="Cases folder"
                         browseTitle="Choose cases folder"
                         disabled={busy}
-                        onError={setMessage}
+                        onError={showError}
                       />
                       <button
                         disabled={busy || !caseName.trim() || !examiner.trim()}
@@ -2046,7 +2092,7 @@ function App() {
                         onChange={setOpenPath}
                         browseTitle="Choose case folder"
                         disabled={busy}
-                        onError={setMessage}
+                        onError={showError}
                       />
                       <button
                         disabled={busy || !openPath.trim()}
@@ -2068,7 +2114,7 @@ function App() {
                         directory={false}
                         extensions={["vhcase"]}
                         disabled={busy}
-                        onError={setMessage}
+                        onError={showError}
                       />
                       <PathField
                         value={casesRoot}
@@ -2076,7 +2122,7 @@ function App() {
                         placeholder="Cases folder"
                         browseTitle="Choose cases folder"
                         disabled={busy}
-                        onError={setMessage}
+                        onError={showError}
                       />
                       <button
                         disabled={busy || !importPath.trim()}
@@ -2086,6 +2132,7 @@ function App() {
                       </button>
                     </>
                   )}
+                  {feedback}
                 </article>
               </div>
             )}
@@ -2174,7 +2221,7 @@ function App() {
                   placeholder="Existing backup directory"
                   browseTitle="Choose backup folder"
                   disabled={busy}
-                  onError={setMessage}
+                  onError={showError}
                 />
                 <button disabled={busy} onClick={backupCase}>
                   Create backup
@@ -2188,62 +2235,80 @@ function App() {
         )}
         {activeCase && view === "evidence" && (
           <>
-            <section className="case-picker">
-              <label>EVIDENCE SOURCE</label>
-              <div>
-                <PathField
-                  value={evidencePath}
-                  placeholder="Evidence folder or disk image"
-                  allowImage
-                  onChange={changeEvidencePath}
-                  browseTitle="Choose collected evidence folder"
-                  disabled={busy}
-                  onError={setMessage}
-                />
-                {imageProgress ? <button className="path-browse" disabled={stoppingImage} onClick={() => {
-                  setStoppingImage(true);
-                  void invoke("cancel_image_import").catch((error) => { setStoppingImage(false); setMessage(String(error)); });
-                }}><Square size={12} />{stoppingImage ? "Stopping…" : "Stop import"}</button> :
-                <button disabled={busy || !evidencePath.trim()} onClick={discover}>
-                  {reviewingSavedEvidence ? "Refresh inventory" : "Import and discover"}
-                </button>}
-                {inventory && inventory.artifacts.length > 0 && (
-                  <button disabled={busy || !parserReady || !parserTasks.length || !scanPath}
-                    title={!parserReady ? "Restore Vamparser in Updates" : !parserTasks.length ? "No matching parsers" : undefined}
-                    onClick={() => void parseDiscovered()}>
-                    Parse discovered
+            <section className="evidence-panel" aria-labelledby="evidence-heading">
+              <h2 id="evidence-heading">Evidence source</h2>
+              <PathField
+                value={evidencePath}
+                placeholder="Evidence folder or disk image"
+                allowImage
+                onChange={changeEvidencePath}
+                browseTitle="Choose collected evidence folder"
+                disabled={busy}
+                onError={showError}
+              />
+              {selectingImage && !validating && <>
+                {hint && <Feedback compact tone="info">{hint}</Feedback>}
+                <fieldset className="image-options" disabled={busy}>
+                  <legend>Disk import options</legend>
+                  <div>
+                    <OptionSwitch icon={FileStack} label="Compact import" checked={compact} onChange={setCompact}>
+                      Copy only the files needed for parsing and their related data.
+                    </OptionSwitch>
+                    <OptionSwitch icon={FileClock} label="Recover deleted files" checked={recoverDeleted} onChange={setRecoverDeleted}>
+                      Look for deleted entries and recover any file data still available.
+                    </OptionSwitch>
+                    <OptionSwitch icon={ScanLine} label="Include unallocated space" checked={recoverFree} onChange={setRecoverFree}>
+                      Save free space for YARA scans and look for files by signature.
+                    </OptionSwitch>
+                  </div>
+                </fieldset>
+                {compact && <Feedback compact tone="info">Keep the original image available to scan the remaining files in Rule matches.</Feedback>}
+                {recoverFree && <Feedback tone="warning">
+                  <strong>Extra storage required.</strong> Allow space for the full virtual disk and recovered files.
+                </Feedback>}
+              </>}
+              {inventory?.disk_image && <ImageDetails image={inventory.disk_image} />}
+              {inventoryNotice && !feedback && (
+                <Feedback compact={inventoryNotice.tone === "info"} tone={inventoryNotice.tone}>{inventoryNotice.text}</Feedback>
+              )}
+              {!parserReady && (updates.parser || updates.parserError) && <Feedback tone="warning">
+                Parsing requires Vamparser. <button className="parser-hint" onClick={() => setShowUpdates(true)}>Open Updates</button>
+              </Feedback>}
+              {imageProgress && (
+                <div className="image-progress">
+                  <Feedback compact tone="progress">{stoppingImage ? "Stopping import…" : imageProgressText(imageProgress)}</Feedback>
+                  <progress aria-label="Disk image import" value={imageProgress.total ? imageProgress.bytes : undefined} max={imageProgress.total || 1} />
+                </div>
+              )}
+              {(!imageProgress || activeNotice?.tone === "error") && feedback}
+              <div className="evidence-actions">
+                {imageSource && !validating && (
+                  <button type="button" onClick={exploreImage} title="Inspect the original image in read-only mode">
+                    <Eye size={15} />Browse image
                   </button>
                 )}
+                {selectingImage && !validating && (
+                  <span><LockKeyhole size={13} />The original image stays unchanged.</span>
+                )}
+                <div>
+                  {imageProgress ? <button disabled={stoppingImage} onClick={() => {
+                    setStoppingImage(true);
+                    void invoke("cancel_image_import").catch((error) => { setStoppingImage(false); showError(String(error)); });
+                  }}><Square size={12} />{stoppingImage ? "Stopping…" : "Stop import"}</button> :
+                  <button disabled={busy || !evidencePath.trim()} onClick={discover}
+                    className={inventory?.artifacts.length && parserTasks.length && scanPath ? undefined : "primary"}>
+                    {reviewingSavedEvidence ? <RefreshCw size={15} /> : <FolderSearch size={15} />}
+                    {reviewingSavedEvidence ? "Refresh inventory" : "Import and discover"}
+                  </button>}
+                  {inventory && inventory.artifacts.length > 0 && (
+                    <button className="primary" disabled={busy || !parserReady || !parserTasks.length || !scanPath}
+                      title={!parserReady ? "Restore Vamparser in Updates" : !parserTasks.length ? "No matching parsers" : undefined}
+                      onClick={() => void parseDiscovered()}>
+                      <Play size={14} />Parse discovered
+                    </button>
+                  )}
+                </div>
               </div>
-              {!parserReady && (updates.parser || updates.parserError) && <p>Parsing requires Vamparser. <button className="parser-hint" onClick={()=>setShowUpdates(true)}>Open Updates</button></p>}
-              {imageSource && !validating && <section className="image-launch">
-                <button type="button" onClick={exploreImage}><HardDrive size={15}/>Browse image</button>
-                <span>{selectingImage ? "Inspect files before importing." : "Open the original image read-only."}</span>
-              </section>}
-              {selectingImage && !validating && <fieldset className="image-options" disabled={busy}>
-                <legend>Disk import</legend>
-                {/\.(vmdk|a?vhdx?)$/i.test(evidencePath.trim()) && <p>For snapshots, select the newest disk or its descriptor. Keep its parents and parts in the same folder.</p>}
-                {/\.ex?01$/i.test(evidencePath.trim()) && <p>Keep all segments together. VampHunt checks the full disk against any stored acquisition hashes.</p>}
-                <label><input type="checkbox" checked={compact} onChange={e=>setCompact(e.target.checked)}/>Compact import</label>
-                <label><input type="checkbox" checked={recoverDeleted} onChange={e => setRecoverDeleted(e.target.checked)} />Recover deleted files</label>
-                <label><input type="checkbox" checked={recoverFree} onChange={e => setRecoverFree(e.target.checked)} />Include unallocated space</label>
-                {compact && <p>Keep parser inputs, related files and streams. To scan the remaining files, reconnect this disk and select it in Rule matches.</p>}
-                <p>{recoverFree
-                  ? "Saves free space for YARA and looks for files by signature. Allow room for the full virtual disk and recovered copies."
-                  : compact ? "VampHunt hashes the original disk. Selected recovery options still use case storage." : "The original stays in place. VampHunt hashes it and saves readable files in the case."}</p>
-              </fieldset>}
-              {inventory?.disk_image && <ImageDetails image={inventory.disk_image} />}
-              {reviewingSavedEvidence && !inventory?.disk_image && (
-                <p>
-                  {inventory
-                    ? "This list reflects the last successful discovery. Parsing requires access to the evidence files."
-                    : "No artifact list was saved. Refresh the inventory only if you need to run another parser."}
-                </p>
-              )}
-              {imageProgress ? <div className="image-progress" role="status">
-                <progress aria-label="Disk image import" value={imageProgress.total ? imageProgress.bytes : undefined} max={imageProgress.total || 1} />
-                <span>{imageProgressText(imageProgress)}</span>
-              </div> : <p>{readablePath(message)}</p>}
             </section>
             {inventory && (
               <section className="results">
@@ -2303,8 +2368,9 @@ function App() {
                 </button>
               )}
             </div>
+            {feedback}
             {!running && (progress.failed.length > 0 || progress.excluded.length > 0) && (
-              <div className="job-review" role="status">
+              <div className="job-review">
                 <strong>
                   {progress.completed.toLocaleString()} completed
                   {progress.failed.length > 0 && ` · ${progress.failed.length} failed`}
@@ -2312,7 +2378,7 @@ function App() {
                 </strong>
                 {progress.failed.map(job => (
                   <div key={job.job_id}>
-                    <div><b>{job.parser}</b> · {job.message}<code>{readablePath(job.input)}</code></div>
+                    <Feedback compact tone="error"><strong>{job.parser}</strong> · {job.message}<code>{readablePath(job.input)}</code></Feedback>
                     {retryable.has(job) && <button disabled={busy || !parserReady || !scanPath}
                       title={!scanPath ? "Evidence unavailable" : !parserReady ? "Restore Vamparser in Updates" : "Run only this job"}
                       onClick={() => void parseDiscovered(job)}><RefreshCw size={13} />Retry</button>}
@@ -2320,13 +2386,13 @@ function App() {
                 ))}
                 {progress.excluded.map(job => (
                   <div key={job.job_id}>
-                    <div>{job.parser} does not apply to this {parserSystem === "Windows" ? "Windows " : ""}evidence.
+                    <Feedback compact tone="info">{job.parser} does not apply to this {parserSystem === "Windows" ? "Windows " : ""}evidence.
                       The original failure is in the history below.<code>{readablePath(job.input)}</code>
-                    </div>
+                    </Feedback>
                   </div>
                 ))}
                 {progress.completed > 0 && progress.completed + progress.excluded.length === progress.expected &&
-                  <p>You can open Connections without repeating the completed jobs.</p>}
+                  <Feedback compact tone="success">You can open Connections without repeating the completed jobs.</Feedback>}
               </div>
             )}
             {jobs.length === 0 ? (
@@ -2979,13 +3045,13 @@ function App() {
             </div>
             <section className="graph-results">
               {edgeError ? (
-                <div className="graph-loading" role="alert">{edgeError}</div>
+                <div className="graph-loading"><Feedback tone="error">{edgeError}</Feedback></div>
               ) : !relationships ? (
-                <div className="graph-loading" role="status">Loading relationships…</div>
+                <div className="graph-loading"><Feedback compact tone="progress">Loading relationships…</Feedback></div>
               ) : !relationships.length ? (
                 <div className="graph-loading">
-                  No relationships found. Report opens when parsed evidence links
-                  a user to a host, a profile to a file, or a process to a path.
+                  <Feedback compact tone="info">No relationships found. Report opens when parsed evidence links
+                  a user to a host, a profile to a file, or a process to a path.</Feedback>
                 </div>
               ) : (
                 <Suspense fallback={<div className="graph-loading">Building graph…</div>}>
@@ -3333,11 +3399,7 @@ function App() {
             )}
           </section>
         )}
-        <div className="status-line">
-          {activeJob?.status === "running" && view !== "jobs"
-            ? `${activeJob.parser} · ${activeJob.message}`
-            : readablePath(message)}
-        </div>
+        {view !== "image" && view !== "evidence" && view !== "jobs" && caseAction === "none" && feedback}
       </section>
         {showUpdates&&<Updates model={updates} blocked={busy||running} onRestart={()=>void restartUpdate()} onClose={()=>setShowUpdates(false)}/>}
       </main>

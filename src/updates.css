@@ -15,15 +15,6 @@
 .needs-parser svg {
   color: #f2bd77;
 }
-.case-picker button.parser-hint {
-  border: none;
-  background: none;
-  color: #b4a0f7;
-  padding: 0 4px;
-  min-height: 0;
-  height: auto;
-  font-size: inherit;
-}
 .parser-setup .parser-target {
   display: block;
   margin: 8px 0 0;

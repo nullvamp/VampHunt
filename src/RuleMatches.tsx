@@ -7,6 +7,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MatchedSource } from "./MatchDetails";
+import { OptionSwitch } from "./Feedback";
 import { UtcText } from "./UtcTime";
 import {
   ArrowRight,
@@ -14,6 +15,7 @@ import {
   ChevronRight,
   FolderOpen,
   FolderSearch,
+  HardDrive,
   LoaderCircle,
   Monitor,
   Radar,
@@ -434,7 +436,11 @@ export function RuleMatches({
             </div>
           </div>
         )}
-        {deferred>0 && evidencePath && <label className="ix-scan-disk"><input type="checkbox" disabled={busy} checked={includeDisk} onChange={e=>setIncludeDisk(e.target.checked)}/>Also scan {deferred.toLocaleString()} {deferred===1?"file":"files"} on the original disk with YARA-X · temporary copies are removed after each batch</label>}
+        {deferred > 0 && evidencePath && (
+          <OptionSwitch icon={HardDrive} label="Also scan the original disk" disabled={busy} checked={includeDisk} onChange={setIncludeDisk}>
+            YARA-X will check {deferred.toLocaleString()} {deferred === 1 ? "file" : "files"} left on the image. Temporary copies are removed after each batch.
+          </OptionSwitch>
+        )}
         {scanError && evidencePath && (
           <div className="scan-error" role="alert">
             <span>{scanError}</span>

@@ -25,6 +25,8 @@ import {
   Check,
 } from "lucide-react";
 import { UtcTime } from "./UtcTime";
+import { Feedback, type Notice } from "./Feedback";
+import { imageHint } from "./evidenceFeedback";
 import "./ImageExplorer.css";
 
 export const imageExtensions = ["vmdk", "vhd", "vhdx", "avhd", "avhdx", "e01", "ex01", "dd", "raw", "img"];
@@ -129,7 +131,7 @@ function Preview({
   const [hash, setHash] = useState("");
   const [hashing, setHashing] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useState<Notice>();
   const [picture, setPicture] = useState("");
   const [saving, setSaving] = useState(false);
   const currentStream = entry?.streams?.find((s) => s.id === stream);
@@ -170,10 +172,11 @@ function Preview({
   }, [session, volumeId, pathKey, index, stream, canRead, offset]);
   async function digest() {
     setHashing(true);
+    setSaved(undefined);
     try {
       setHash(await request<string>(session, { action: "hash", ...location, index, stream }));
     } catch (e) {
-      setError(String(e));
+      setSaved({ tone: "error", text: String(e) });
     } finally {
       setHashing(false);
     }
@@ -181,7 +184,7 @@ function Preview({
   async function exportFile() {
     if (!entry) return;
     setSaving(true);
-    setSaved("");
+    setSaved(undefined);
     try {
       const value = await invoke<string | null>("save_image_file", {
         session,
@@ -194,10 +197,10 @@ function Preview({
       });
       if (value) {
         setHash(value);
-        setSaved("Copy saved");
+        setSaved({ tone: "success", text: "Copy saved" });
       }
     } catch (e) {
-      setSaved(String(e));
+      setSaved({ tone: "error", text: String(e) });
     } finally {
       setSaving(false);
     }
@@ -243,10 +246,10 @@ function Preview({
               <button
                 aria-pressed={!!picture}
                 onClick={() => {
-                  setSaved("");
+                  setSaved(undefined);
                   request<string>(session, { action: "picture", ...location, index, stream })
                     .then(setPicture)
-                    .catch((e) => setSaved(String(e)));
+                    .catch((e) => setSaved({ tone: "error", text: String(e) }));
                 }}
               >
                 Image
@@ -299,7 +302,7 @@ function Preview({
                   ))}
                 </div>
               )}
-              {saved && <p role="status">{saved}</p>}
+              {saved && <Feedback compact tone={saved.tone}>{saved.text}</Feedback>}
               {entry.deleted && (
                 <p className="ix-deleted">{data ? "Deleted entry · recovery candidate" : "Deleted entry"}</p>
               )}
@@ -321,8 +324,8 @@ function Preview({
                     onClick={() =>
                       void navigator.clipboard
                         .writeText(hash)
-                        .then(() => setCopied(true))
-                        .catch(() => setError("Select the hash to copy it manually."))
+                        .then(() => { setCopied(true); setSaved(undefined); })
+                        .catch(() => setSaved({ tone: "warning", text: "Select the hash to copy it manually." }))
                     }
                   >
                     {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? "Copied" : "Copy SHA-256"}
@@ -353,13 +356,11 @@ function Preview({
                 alt={entry?.name}
                 onError={() => {
                   setPicture("");
-                  setSaved("Image could not be displayed.");
+                  setSaved({ tone: "error", text: "Image could not be displayed." });
                 }}
               />
             ) : error ? (
-              <p className="ix-note ix-error" role="alert">
-                {error}
-              </p>
+              <Feedback tone="error">{error}</Feedback>
             ) : !canRead ? (
               <p className="ix-note">
                 {entry?.kind === "link"
@@ -369,7 +370,7 @@ function Preview({
             ) : data ? (
               <DataView mode={mode ?? "hex"} chunk={data} encoding={encoding} />
             ) : (
-              <div className="ix-note">Reading…</div>
+              <Feedback compact tone="progress">Reading file…</Feedback>
             )}
           </div>
           {!picture && canRead && total > 0 && (
@@ -555,7 +556,7 @@ function ImageTools({
   const [tab, setTab] = useState<"search" | "marks">();
   const [text, setText] = useState("");
   const [results, setResults] = useState<Hit[]>([]);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<Notice>();
   const [busy, setBusy] = useState(false);
   const serial = useRef(0);
   useEffect(
@@ -567,13 +568,14 @@ function ImageTools({
   function stop() {
     serial.current++;
     setBusy(false);
+    if (busy) setStatus({ tone: "warning", text: "Search stopped." });
   }
   async function search() {
     if (!text.trim()) return;
     const n = ++serial.current;
     setBusy(true);
     setResults([]);
-    setStatus("Searching…");
+    setStatus({ tone: "progress", text: "Searching…" });
     let total = 0;
     try {
       for (let reset = true; serial.current === n; reset = false) {
@@ -587,17 +589,18 @@ function ImageTools({
         if (n !== serial.current) return;
         total += page.hits.length;
         setResults((h) => [...h, ...page.hits]);
-        setStatus(
-          (page.limited ? "First 250 results" : num(total) + " found") +
+        setStatus({
+          tone: !page.done ? "progress" : page.skipped || page.limited ? "warning" : total ? "success" : "info",
+          text: (page.limited ? "First 250 results" : num(total) + " found") +
             " · " +
             num(page.checked) +
             " entries checked" +
             (page.skipped ? " · " + num(page.skipped) + " folders skipped" : ""),
-        );
+        });
         if (page.done) break;
       }
     } catch (e) {
-      if (n === serial.current) setStatus(String(e));
+      if (n === serial.current) setStatus({ tone: "error", text: String(e) });
     } finally {
       if (n === serial.current) setBusy(false);
     }
@@ -660,7 +663,6 @@ function ImageTools({
                   e.preventDefault();
                   if (busy) {
                     stop();
-                    setStatus("Stopped");
                   } else void search();
                 }}
               >
@@ -673,14 +675,14 @@ function ImageTools({
                     stop();
                     setText(e.target.value);
                     setResults([]);
-                    setStatus("");
+                    setStatus(undefined);
                   }}
                 />
                 <button disabled={!text.trim()} className="ix-action">
                   {busy ? "Stop" : "Find"}
                 </button>
               </form>
-              <p role="status">{status}</p>
+              {status && <Feedback compact tone={status.tone}>{status.text}</Feedback>}
             </>
           ) : !marks.length ? (
             <p>Open a file and click the bookmark icon to save its location on this device.</p>
@@ -864,7 +866,7 @@ function Files({
   };
   const first = page * (list?.page_size ?? 0);
   const preview = selected !== undefined;
-  if (!volume) return <p className="ix-note">No volumes were found.</p>;
+  if (!volume) return <Feedback tone="warning">No volumes were found.</Feedback>;
   return (
     <>
       <div className="ix-bar ix-source">
@@ -882,12 +884,7 @@ function Files({
         />
       </div>
       {notice && (
-        <div role="alert" className="ix-error">
-          {notice}
-          <button aria-label="Dismiss" onClick={() => setNotice("")}>
-            <X size={14} />
-          </button>
-        </div>
+        <Feedback tone="error" onDismiss={() => setNotice("")}>{notice}</Feedback>
       )}
       <div className={"ix-content" + (preview ? " has-preview" : "")}>
         <div className="ix-volumes">
@@ -994,15 +991,11 @@ function Files({
               <span>Modified</span>
             </div>
             {volume.issue ? (
-              <div className="ix-note">{volume.issue} Use Volume hex to inspect the bytes.</div>
+              <Feedback tone="warning">{volume.issue} Use Volume hex to inspect the bytes.</Feedback>
             ) : error ? (
-              <p className="ix-note ix-error" role="alert">
-                {error}
-              </p>
+              <Feedback tone="error">{error}</Feedback>
             ) : !list ? (
-              <div className="ix-note" role="status">
-                Reading folder…
-              </div>
+              <Feedback compact tone="progress">Reading folder…</Feedback>
             ) : !list.rows.length ? (
               <div className="ix-note">
                 {query || deleted ? "No matching entries in this folder." : "This folder is empty."}
@@ -1188,9 +1181,7 @@ export function ImageExplorer({
       {!source && (
         <div className="ix-start">
           <h3>Open a disk image</h3>
-          <p>
-            Browse folders, inspect deleted entries and preview bytes without importing files into this case.
-          </p>
+          <p>Browse folders, inspect deleted entries and preview file contents without importing the image.</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1201,7 +1192,8 @@ export function ImageExplorer({
               aria-label="Image path"
               placeholder="Paste a disk image path"
               value={path}
-              onChange={(e) => setPath(e.target.value)}
+              aria-invalid={!!error}
+              onChange={(e) => { setPath(e.target.value); setError(""); }}
             />
             <button className="ix-action" type="button" onClick={() => void browse()}>
               <FolderOpen size={15} />
@@ -1211,21 +1203,24 @@ export function ImageExplorer({
               Open image
             </button>
           </form>
-          <p>
-            Choose a VMware disk or descriptor, a Hyper-V disk or checkpoint, the first E01 or Ex01 segment,
-            or a raw image.
-          </p>
+          {error && <Feedback tone="error" onDismiss={() => setError("")}>{error}</Feedback>}
+          <div className="ix-formats">
+            <strong>Supported images</strong>
+            <dl>
+              <div><dt>VMware</dt><dd>VMDK</dd></div>
+              <div><dt>Hyper-V</dt><dd>VHD, VHDX, AVHD, AVHDX</dd></div>
+              <div><dt>EnCase</dt><dd>E01, Ex01</dd></div>
+              <div><dt>Raw disk</dt><dd>DD, IMG, RAW</dd></div>
+            </dl>
+          </div>
+          <Feedback compact tone="info">
+            {imageHint(path) || "For E01 and Ex01 images, open the first segment. Keep all parts in the same folder."}
+          </Feedback>
         </div>
       )}
-      {error && (
-        <p className="ix-note ix-error" role="alert">
-          {error}
-        </p>
-      )}
+      {source && error && <Feedback tone="error" onDismiss={() => setError("")}>{error}</Feedback>}
       {source && !disk && (
-        <div className="ix-note" role="status">
-          <LoaderCircle size={16} className="scan-spinner" /> Opening {leaf(source)}…
-        </div>
+        <Feedback tone="progress">Opening {leaf(source)}…</Feedback>
       )}
       {disk && (
         <div className="ix-panel">
