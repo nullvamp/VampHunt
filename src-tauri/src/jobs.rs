@@ -15,7 +15,7 @@ use std::{
 use walkdir::WalkDir;
 
 pub(crate) const APPROVED_VAMPARSER_SHA256: &str =
-    "36748c1ea19fae0b0901fc1ac545c1e64a9917e18cb3fd10cc0c686b0b83fb76";
+    "719ab27189feef99db9fd19c5251cacfa1a0471a97faab910967398eb2cb525f";
 
 static ACTIVE_JOBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CANCELLATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -455,6 +455,24 @@ struct PreparedJob {
     jobs_dir: PathBuf,
 }
 
+// Only the case's own disk importer writes the stream paths and digests used
+// to resolve nonresident records. A loose $MFT has no trusted companion log.
+fn mft_stream_manifest(job: &PreparedJob) -> Option<PathBuf> {
+    let volume = job.input.parent()?;
+    let collection = volume.parent()?;
+    let name = collection.file_name()?.to_str()?;
+    if !job.input.file_name()?.eq_ignore_ascii_case("$MFT")
+        || !volume.file_name()?.to_str()?.starts_with("Volume-")
+        || !name.starts_with("Disk-")
+        || collection.parent()? != job.case.join("EVIDENCE")
+        || !collection.starts_with(&job.evidence)
+    {
+        return None;
+    }
+    let log = job.audit_dir.join(format!("{name}.files.jsonl"));
+    (log.is_file() && log.canonicalize().ok()? == log).then_some(log)
+}
+
 fn prepare_job(
     case_path: &str,
     evidence_path: &str,
@@ -641,6 +659,12 @@ fn execute_job(
     if let Some(label) = &volume {
         command.arg(format!("--volume={label}"));
     }
+    let zone_manifest = (parser == "mft")
+        .then(|| mft_stream_manifest(&prepared))
+        .flatten();
+    if let Some(log) = &zone_manifest {
+        command.arg("--zone-manifest").arg(log);
+    }
     if let Some(mft) = &companion {
         command.arg("--mft").arg(mft);
     }
@@ -757,7 +781,7 @@ fn execute_job(
         "job_id": job.job_id, "parser": parser, "executable": prepared.executable,
         "parser_version": crate::parsers::VERSION,
         "linux_context":context.as_ref().map(|(summary,_)|summary),
-        "volume":volume,"mft_companion":companion,
+        "volume":volume,"mft_companion":companion, "zone_manifest":zone_manifest,
         "mac_clock_collection":clock_collection,
         "mac_clock_inputs":if clock_collection.is_some() && exit_status.success() {crate::mac_recovery::clock_inputs(&output).map_err(|e|e.to_string())?} else {Vec::new()},
         "executable_sha256": prepared.executable_sha256, "evidence_root": prepared.evidence,

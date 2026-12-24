@@ -586,10 +586,20 @@ pub fn with_context(
         queries.push("SELECT NULL,'mft','alternate_name',NULL,NULL,coalesce(reconstructed_path,file_name),NULL,
             file_name||' · additional name for MFT record '||record_number,'mft_file_names',rowid,rowid
             FROM source.mft_file_names WHERE is_primary=0");
-        queries.push("SELECT NULL,'mft','named_stream',NULL,NULL,
+        queries.push(if has_table("mft_zone_identifiers")? {
+            "SELECT NULL,'mft','named_stream',NULL,NULL,
+            coalesce(r.reconstructed_path,nullif(d.file_name,''))||':'||d.attribute_name,NULL,
+            d.attribute_name||' · '||d.size||' bytes · MFT record '||d.record_number||
+            coalesce(' · ZoneId='||z.zone_id,'')||coalesce(' · '||z.host_url,'')||coalesce(' · '||z.referrer_url,''),
+            'mft_data_attributes',d.rowid,d.rowid FROM source.mft_data_attributes d
+            JOIN source.mft_records r USING(record_number,volume_letter)
+            LEFT JOIN source.mft_zone_identifiers z ON z.stream_rowid=d.rowid WHERE d.attribute_name<>''"
+        } else {
+            "SELECT NULL,'mft','named_stream',NULL,NULL,
             coalesce(r.reconstructed_path,nullif(d.file_name,''))||':'||d.attribute_name,NULL,
             d.attribute_name||' · '||d.size||' bytes · MFT record '||d.record_number,'mft_data_attributes',d.rowid,d.rowid
-            FROM source.mft_data_attributes d JOIN source.mft_records r USING(record_number,volume_letter) WHERE d.attribute_name<>''");
+            FROM source.mft_data_attributes d JOIN source.mft_records r USING(record_number,volume_letter) WHERE d.attribute_name<>''"
+        });
     }
     if journal {
         queries[0]="SELECT j.timestamp,'usn','file_change',NULL,NULL,coalesce(p.reconstructed_path,j.filename),NULL,

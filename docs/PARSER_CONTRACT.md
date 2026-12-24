@@ -17,8 +17,8 @@ both the portable sidecar and the embedded recovery copy. When upgrading it,
 keep `VERSION` in `parsers.rs`, `APPROVED_VAMPARSER_SHA256` in `jobs.rs` and
 the public release asset in sync.
 
-VampHunt 0.5.0 uses [Vamparser 0.23.0](https://github.com/nullvamp/Vamparser/releases/tag/v0.23.0).
-The approved parser SHA-256 is `36748c1ea19fae0b0901fc1ac545c1e64a9917e18cb3fd10cc0c686b0b83fb76`.
+This source tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.23.1.
+The approved parser SHA-256 is `719ab27189feef99db9fd19c5251cacfa1a0471a97faab910967398eb2cb525f`.
 After a successful restart, VampHunt upgrades a recognized older parser
 from its embedded copy. It checks the existing bytes again before replacement.
 Other builds stay in place until the user chooses how to replace them.
@@ -234,6 +234,8 @@ The authentication job accepts plain text or gzip. JSON input uses one journal e
 The MFT and USN jobs set `--volume` from a single-letter folder or supply an empty label. A journal job looks for one regular `$MFT` or `MFT` file with a FILE header beside the stream or at its volume root through `$Extend\$UsnJrnl`. Both inputs appear in the audit manifest when paired. Separate each host, volume and acquisition before importing.
 
 `mft_records` uses the Standard Information dates. `mft_file_names` preserves each name and its own dates. `mft_data_attributes` stores sizes and stream names. Additional names and named streams are undated observations. For V2 events, `journal_paths` stores the reconstructed path or the reason reconstruction stopped. Older databases still open without these tables.
+
+For `Zone.Identifier`, join `mft_zone_identifiers.stream_rowid` to `mft_data_attributes.rowid` in the same parser database. Resident streams come from the record. For a disk import, the runner passes its own extraction log with `--zone-manifest`. A nonresident stream must match the same volume, record, attribute, byte count and SHA-256. The parser keeps the relative path and digest of a verified copy. Unresolved streams stay marked as nonresident. The parser never opens the recorded URLs.
 
 ## Windows inputs added in 0.2.11
 

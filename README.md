@@ -314,7 +314,16 @@ Keep each host and volume in its own folder. For example, put `$MFT` and
 drive label. If that label is missing, paths have no drive letter.
 
 In Event explorer, look for `alternate_name`, `named_stream` or
-`file_change`. Open an MFT record to compare the two sets of dates.
+`file_change`. Open an MFT record to compare Standard information
+(`$SI`, 0x10) and File name (`$FN`, 0x30) side by side. Select another name
+to check its own timestamps. **Full precision** shows the fractions of a
+second. A difference on its own doesn't establish timestomping.
+
+Search for `Zone.Identifier`, `ZoneId=3` or a download domain to find
+recorded download details. Open the file or the stream to review the URLs
+and the original stream text. Older results can show the stream name
+without its contents. Parse the original `$MFT` again to read the new fields.
+
 The journal supplies the filename at the time of the change. Its folder
 path comes from the collected MFT and may have changed since then.
 When the parent cannot be verified, the filename stays visible on its own.
@@ -570,7 +579,7 @@ replacement for the original acquisition or its chain-of-custody records.
 VampHunt uses Tauri 2, Rust, React and TypeScript. On Windows, install Node.js,
 Rust through rustup, the Visual Studio C++ desktop build tools and WebView2.
 
-This tree uses [Vamparser 0.23.0](https://github.com/nullvamp/Vamparser/releases/tag/v0.23.0). Place the approved build at
+This tree uses [Vamparser](https://github.com/nullvamp/Vamparser) 0.23.1. Place the approved build at
 `src-tauri/binaries/vamparser-x86_64-pc-windows-msvc.exe`.
 For development builds from source, review the resulting binary and set
 `APPROVED_VAMPARSER_SHA256` to its hash before compiling VampHunt.

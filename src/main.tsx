@@ -37,6 +37,8 @@ import { ExitConfirmation } from "./ExitConfirmation";
 import { type Artifact, parserApplies, parserInputs, matchingArtifacts } from "./artifacts";
 import { UtcText, UtcTime } from "./UtcTime";
 import { AuditRecords } from "./AuditRecords";
+import { MftDetails } from "./MftDetails";
+import { isMft, type MftDetail } from "./mft";
 import { Updates, useUpdates } from "./Updates";
 import { WorkflowNav } from "./WorkflowNav";
 import { ImageExplorer, imageExtensions } from "./ImageExplorer";
@@ -177,6 +179,7 @@ type Finding = {
   evidence_count: number;
 };
 type SourceRecord = {
+  mft?: MftDetail;
   review?: {
     confidence: string;
     reason: string;
@@ -2769,18 +2772,20 @@ function App() {
             </section>
 
             {sourceRecord && (
-              <aside className="source-panel source-panel-modern">
+              <aside key={sourceRecord.event_id} className="source-panel source-panel-modern">
                 <div className="source-panel-head">
                   <div>
-                    <small>PARSER RECORD</small>
-                    <h3>{sourceRecord.table}</h3>
+                    {isMft(sourceRecord.table) ? <h3>MFT record {String(sourceRecord.fields.record_number ?? "")}</h3> : <>
+                      <small>PARSER RECORD</small>
+                      <h3>{sourceRecord.table}</h3>
+                    </>}
                   </div>
                   <button
                     className="source-time-toggle"
                     aria-pressed={originalTimes}
                     onClick={() => setOriginalTimes(!originalTimes)}
                   >
-                    Original times
+                    {isMft(sourceRecord.table) ? "Full precision" : "Original times"}
                   </button>
                   <button
                     aria-label="Close source record"
@@ -2825,6 +2830,11 @@ function App() {
                     ))}
                   </section>
                 )}
+                {isMft(sourceRecord.table) ? (
+                  <MftDetails table={sourceRecord.table} fields={sourceRecord.fields}
+                    mft={sourceRecord.mft} database={readablePath(sourceRecord.database)}
+                    reference={sourceRecord.row_reference} original={originalTimes} />
+                ) : <>
                 <div className="source-reference">
                   <span>Row reference</span>
                   <code>{sourceRecord.row_reference}</code>
@@ -3023,6 +3033,7 @@ function App() {
                     );
                   })}
                 </dl>
+                </>}
               </aside>
             )}
           </section>

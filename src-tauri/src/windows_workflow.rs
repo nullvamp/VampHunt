@@ -71,6 +71,16 @@ fn file_history_keeps_source_times_and_ambiguous_paths_separate() {
             assert_eq!(source.fields["filename_created"], "2026-02-04 00:00:00 UTC");
             assert_eq!(source.fields["named_streams"], "review");
         }
+        if source.table.starts_with("mft_") {
+            let detail = serde_json::to_value(source.mft.unwrap()).unwrap();
+            assert_eq!(detail["record"]["created_time"], "2026-02-01 00:00:00 UTC");
+            assert_eq!(detail["names"][1]["file_name"], "Alt.exe");
+            assert_eq!(
+                detail["names"][1]["selected"] == 1,
+                source.table == "mft_file_names"
+            );
+            assert_eq!(detail["streams"][0]["attribute_name"], "review");
+        }
     }
     let rules = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -84,6 +94,94 @@ fn file_history_keeps_source_times_and_ambiguous_paths_separate() {
         number("SELECT count(*) FROM detection_leads WHERE rule_id IN ('VH-MFT-001','VH-MFT-002')"),
         2
     );
+}
+
+#[test]
+fn mft_zone_uses_the_imported_stream_for_this_record_and_volume() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let case = cases::create_case(
+        temp.path().display().to_string(),
+        "MFT".into(),
+        "Test".into(),
+    )
+    .unwrap();
+    let root = Path::new(&case.path);
+    let collection = root.join("EVIDENCE/Disk-123");
+    let input = collection.join("Volume-01/$MFT");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    let zone = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/download?a=1\r\n";
+    let path = "Streams/Volume-01/Record-42-7-13/Zone.Identifier";
+    fs::create_dir_all(collection.join(path).parent().unwrap()).unwrap();
+    fs::write(collection.join(path), zone).unwrap();
+    let entry = serde_json::json!({"stream":{"method":"ntfs_stream","record":42,"attribute":7,"name":"Zone.Identifier"},
+        "path":path, "bytes":zone.len(),"sha256":format!("{:x}",Sha256::digest(zone))});
+    fs::write(root.join("AUDIT/Disk-123.files.jsonl"), entry.to_string()).unwrap();
+    // A valid 1 KiB FILE record with a nonresident named $DATA attribute.
+    let mut bytes = [0u8; 1024];
+    bytes[..4].copy_from_slice(b"FILE");
+    bytes[4] = 48;
+    bytes[6] = 3;
+    bytes[16] = 1;
+    bytes[20] = 56;
+    bytes[22] = 1;
+    bytes[24] = 160;
+    bytes[29] = 4;
+    bytes[44] = 42;
+    let a = &mut bytes[56..152];
+    a[0] = 128;
+    a[4] = 96;
+    a[8] = 1;
+    a[9] = 15;
+    a[10] = 64;
+    a[14] = 7;
+    a[48] = zone.len() as u8;
+    for (i, b) in b"Zone.Identifier".iter().enumerate() {
+        a[64 + 2 * i] = *b;
+    }
+    bytes[152..156].fill(255);
+    fs::write(&input, bytes).unwrap();
+    let parser =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/vamparser-x86_64-pc-windows-msvc.exe");
+    jobs::run_parser_blocking(
+        case.path.clone(),
+        collection.display().to_string(),
+        input.display().to_string(),
+        parser.display().to_string(),
+        "mft".into(),
+    )
+    .unwrap();
+    let case = cases::open_case(case.path).unwrap();
+    for query in ["ZoneId=3", "example.invalid"] {
+        let filter = serde_json::from_value(serde_json::json!({
+            "search":query, "artifact_type":[], "event_type":[], "host":[], "user":[],
+            "from_utc":"", "to_utc":"", "page":0, "page_size":100
+        }))
+        .unwrap();
+        let page =
+            investigation::explore_events(case.path.clone(), filter, Default::default()).unwrap();
+        let result = serde_json::to_value(page).unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["rows"][0]["event_type"], "named_stream");
+    }
+    let db = investigation::database(&case.path).unwrap();
+    for table in ["mft_records", "mft_data_attributes"] {
+        let (id, summary): (i64, String) = db
+            .query_row(
+                "SELECT id,summary FROM events WHERE source_table=?",
+                [table],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        if table == "mft_data_attributes" {
+            assert!(summary.contains("ZoneId=3 · https://example.invalid/download?a=1"));
+        }
+        let source = investigation::event_source_record(case.path.clone(), id).unwrap();
+        let detail = serde_json::to_value(source.mft.unwrap()).unwrap();
+        assert_eq!(detail["streams"][0]["zone_id"], 3);
+        assert_eq!(detail["streams"][0]["source_path"], path);
+        assert_eq!(detail["streams"][0]["sha256"], entry["sha256"]);
+    }
 }
 
 #[test]

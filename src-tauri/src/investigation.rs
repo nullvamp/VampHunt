@@ -70,12 +70,111 @@ pub struct InvestigationOverview {
 #[derive(Serialize)]
 pub struct SourceRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mft: Option<MftDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) review: Option<crate::mac_recovery::Review>,
     event_id: i64,
     database: String,
     pub(crate) table: String,
     row_reference: String,
     pub(crate) fields: BTreeMap<String, serde_json::Value>,
+}
+
+type Fields = BTreeMap<String, serde_json::Value>;
+
+#[derive(Serialize)]
+pub(crate) struct MftDetail {
+    record: Fields,
+    names: Vec<Fields>,
+    streams: Vec<Fields>,
+    source: Option<String>,
+}
+
+fn row_fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
+    let mut fields = Fields::new();
+    for (index, name) in row.as_ref().column_names().into_iter().enumerate() {
+        let value = match row.get_ref(index)? {
+            ValueRef::Null => serde_json::Value::Null,
+            ValueRef::Integer(v) => v.into(),
+            ValueRef::Real(v) => serde_json::json!(v),
+            ValueRef::Text(v) => String::from_utf8_lossy(v).into_owned().into(),
+            ValueRef::Blob(v) => format!("<{} binary bytes>", v.len()).into(),
+        };
+        fields.insert(name.to_owned(), value);
+    }
+    Ok(fields)
+}
+
+// Enrich only the opened event. An alternate name must use its own $FN dates,
+// and the record number alone is not unique across volumes.
+fn mft_detail(
+    db: &Connection,
+    fields: &Fields,
+    table: &str,
+    rowid: i64,
+) -> rusqlite::Result<Option<MftDetail>> {
+    let (Some(id), Some(volume)) = (
+        fields.get("record_number").and_then(|v| v.as_i64()),
+        fields.get("volume_letter").and_then(|v| v.as_str()),
+    ) else {
+        return Ok(None);
+    };
+    if db.prepare("SELECT is_primary FROM mft_file_names").is_err() {
+        return Ok(None);
+    }
+    let record = if table == "mft_records" {
+        fields.clone()
+    } else {
+        db.query_row(
+            "SELECT * FROM mft_records WHERE record_number=? AND volume_letter=?",
+            params![id, volume],
+            row_fields,
+        )?
+    };
+    let mut names = db.prepare(
+        "SELECT n.*, (n.rowid=?3) AS selected FROM mft_file_names n
+        WHERE record_number=?1 AND volume_letter=?2 ORDER BY is_primary DESC,n.rowid",
+    )?;
+    let names = names
+        .query_map(
+            params![id, volume, (table == "mft_file_names").then_some(rowid)],
+            row_fields,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let streams = if db
+        .prepare("SELECT stream_rowid FROM mft_zone_identifiers")
+        .is_ok()
+    {
+        "SELECT d.*, (d.rowid=?3) AS selected, z.attribute_id,z.zone_id,z.host_url,z.referrer_url,
+         z.zone_text,z.status AS zone_status,z.source_path,z.sha256 FROM mft_data_attributes d
+         LEFT JOIN mft_zone_identifiers z ON z.stream_rowid=d.rowid
+         WHERE d.record_number=?1 AND d.volume_letter=?2 AND d.attribute_name<>'' ORDER BY d.rowid"
+    } else {
+        "SELECT d.*, (d.rowid=?3) AS selected FROM mft_data_attributes d
+         WHERE record_number=?1 AND volume_letter=?2 AND attribute_name<>'' ORDER BY d.rowid"
+    };
+    let streams = db
+        .prepare(streams)?
+        .query_map(
+            params![
+                id,
+                volume,
+                (table == "mft_data_attributes").then_some(rowid)
+            ],
+            row_fields,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let source = db
+        .query_row("SELECT source_path FROM mft_source LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .ok();
+    Ok(Some(MftDetail {
+        record,
+        names,
+        streams,
+        source,
+    }))
 }
 
 pub(crate) fn database(case_path: &str) -> Result<Connection, String> {
@@ -412,28 +511,18 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
         _=>format!("SELECT * FROM \"{table}\" WHERE rowid=?1"),
     };
     let mut stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
-    let names = stmt
-        .column_names()
-        .iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>();
-    let fields = stmt
-        .query_row([rowid], |row| {
-            let mut values = BTreeMap::new();
-            for (index, name) in names.iter().enumerate() {
-                let value = match row.get_ref(index)? {
-                    ValueRef::Null => serde_json::Value::Null,
-                    ValueRef::Integer(v) => v.into(),
-                    ValueRef::Real(v) => serde_json::json!(v),
-                    ValueRef::Text(v) => String::from_utf8_lossy(v).into_owned().into(),
-                    ValueRef::Blob(v) => format!("<{} binary bytes>", v.len()).into(),
-                };
-                values.insert(name.clone(), value);
-            }
-            Ok(values)
-        })
+    let mut fields = stmt
+        .query_row([rowid], row_fields)
         .map_err(|e| format!("Could not read the original source row: {e}"))?;
-    let mut fields = fields;
+    let mft = if matches!(
+        table.as_str(),
+        "mft_records" | "mft_file_names" | "mft_data_attributes"
+    ) {
+        mft_detail(&db, &fields, &table, rowid)
+            .map_err(|e| format!("Could not load MFT details: {e}"))?
+    } else {
+        None
+    };
     if table == "linux_journal"
         && db
             .prepare("SELECT entry_no FROM linux_journal_containers")
@@ -515,6 +604,7 @@ pub fn event_source_record(case_path: String, event_id: i64) -> Result<SourceRec
         None
     };
     Ok(SourceRecord {
+        mft,
         review,
         event_id,
         database: crate::paths::display(&source),

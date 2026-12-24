@@ -9,10 +9,11 @@ use std::{
 
 // A compatible parser is part of this build's forensic contract. Never run an
 // unverified candidate to ask it for its version.
-pub(crate) const VERSION: &str = "0.23.0";
+pub(crate) const VERSION: &str = "0.23.1";
 const RECOVERY: &[u8] = include_bytes!("../binaries/vamparser-x86_64-pc-windows-msvc.exe");
-// Published 0.1.0 and the previous local preview. Leave other builds alone.
-const PREVIOUS_PARSERS: [&str; 2] = [
+// Upgrade known previous builds only. Leave other builds alone.
+const PREVIOUS_PARSERS: [&str; 3] = [
+    "36748c1ea19fae0b0901fc1ac545c1e64a9917e18cb3fd10cc0c686b0b83fb76",
     "b7d5922328c312517f0f1515282f69e64be76dd64603b47c789a38247556549d",
     "f517acfd6e084cea18a0bc461b86d32243e4d543953db2cdc464a6a18ff444a7",
 ];
