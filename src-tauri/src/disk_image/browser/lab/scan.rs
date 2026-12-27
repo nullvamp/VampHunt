@@ -42,9 +42,11 @@ struct Entry {
     node: Node,
     mtime: u64,
     atime: u64,
+    target: Option<String>,
 }
 pub(super) struct Reader {
     source: Source,
+    posix_links: bool,
     nodes: Vec<Node>,
     listed: HashSet<usize>,
     directories: HashSet<u64>,
@@ -72,7 +74,7 @@ impl Access {
         if preview.len() < 8 {
             preview.push(format!("{path} — {reason}").chars().take(600).collect());
         }
-        if table.access_error.is_some() {
+        if self.case.is_empty() || table.access_error.is_some() {
             return;
         }
         let mut write = || -> Result<()> {
@@ -157,6 +159,8 @@ impl Reader {
         };
         Ok(Self {
             source,
+            posix_links: job.mount.is_some()
+                && matches!(job.language, Language::Bash | Language::Zsh),
             nodes: vec![Node {
                 failed: false,
                 name: "evidence".into(),
@@ -209,6 +213,69 @@ impl Reader {
         self.access
             .issue(&mut self.table, &path, &reason(err), false);
     }
+    pub(super) fn complete(
+        &mut self,
+        components: Vec<String>,
+        prefix: String,
+        windows: bool,
+    ) -> Result<Value> {
+        let mut current = 1;
+        for part in components {
+            let mut exact = None;
+            let mut folded = None;
+            let mut ambiguous = false;
+            for entry in self.children(current)? {
+                if entry.name == part {
+                    exact = Some(entry.node);
+                    break;
+                }
+                if windows && entry.name.to_lowercase() == part.to_lowercase() {
+                    ambiguous |= folded.replace(entry.node).is_some();
+                }
+            }
+            let node = exact
+                .or_else(|| if ambiguous { None } else { folded })
+                .filter(|n| n.folder)
+                .ok_or("Unknown or ambiguous directory.")?;
+            self.nodes.push(node);
+            current = self.nodes.len();
+        }
+        let fold = |n: &str| {
+            if windows {
+                n.to_lowercase()
+            } else {
+                n.to_owned()
+            }
+        };
+        let start = fold(&prefix);
+        let mut rows: Vec<_> = self
+            .children(current)?
+            .into_iter()
+            .filter(|e| fold(&e.name).starts_with(&start))
+            .map(|e| (!e.node.folder, e.name))
+            .collect();
+        rows.sort_unstable();
+        let result = rows
+            .into_iter()
+            .take(150)
+            .map(|(file, name)| json!({"name":name,"folder":!file}))
+            .collect();
+        if let Source::Disk(image, _) = &mut self.source {
+            image.inputs.check_unchanged()?;
+        }
+        Ok(Value::Array(result))
+    }
+    pub(super) fn exclude_link(&mut self, id: usize) -> Result<Value> {
+        self.node(id)?;
+        let path = self.path(id);
+        self.access.issue(
+            &mut self.table,
+            &path,
+            "Link outside selected root or too long",
+            true,
+        );
+        Ok(Value::Null)
+    }
     fn children(&mut self, id: usize) -> Result<Vec<Entry>> {
         let node = self.node(id)?.clone();
         if !node.folder || !self.listed.insert(id) {
@@ -233,7 +300,8 @@ impl Reader {
                 );
                 return Ok(());
             }
-            self.budget += item.name.len() * 2
+            self.budget += item.target.as_ref().map_or(0, String::len)
+                + item.name.len() * 2
                 + 192
                 + match &item.node.location {
                     Location::Host(path, _) => path.as_os_str().len(),
@@ -270,7 +338,24 @@ impl Reader {
                             continue;
                         }
                     };
-                    if matches!(info.kind, 3 | 4) {
+                    let target = if self.posix_links && info.kind == 3 {
+                        let mut buf = [0; 4096];
+                        let count = unsafe {
+                            tsk_reader::vh_browser_link(
+                                dir.handle,
+                                n.index,
+                                buf.as_mut_ptr(),
+                                buf.len(),
+                            )
+                        };
+                        std::str::from_utf8(&buf[..count])
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    };
+                    if matches!(info.kind, 3 | 4) && target.is_none() {
                         self.access.issue(
                             &mut self.table,
                             &format!("{parent}/{}", n.name),
@@ -283,7 +368,7 @@ impl Reader {
                         );
                         continue;
                     }
-                    if !matches!(info.kind, 1 | 2) {
+                    if !matches!(info.kind, 1 | 2) && target.is_none() {
                         self.access.issue(
                             &mut self.table,
                             &format!("{parent}/{}", n.name),
@@ -312,6 +397,7 @@ impl Reader {
                     add(
                         Entry {
                             name: n.name.clone(),
+                            target,
                             node: Node {
                                 failed: false,
                                 parent: id,
@@ -381,6 +467,7 @@ impl Reader {
                     add(
                         Entry {
                             name: name.into(),
+                            target: None,
                             node: Node {
                                 failed: false,
                                 parent: id,
@@ -422,7 +509,8 @@ impl Reader {
                 item.node.folder,
                 item.node.size,
                 item.mtime,
-                item.atime
+                item.atime,
+                item.target
             ]));
             self.nodes.push(item.node);
             self.table.checked += 1;
@@ -469,15 +557,21 @@ impl Reader {
         }
         Ok(Value::String(STANDARD.encode(buf)))
     }
-    pub(super) fn finish(mut self) -> Result<Table> {
-        if let Some(mut file) = self.access.log {
-            if let Err(e) = file.flush().and_then(|_| file.get_ref().sync_all()) {
-                self.table.access_error = Some(e.to_string());
+    pub(super) fn snapshot(&mut self) -> Result<Table> {
+        if let Some(mut log) = self.access.log.take() {
+            if let Err(e) = log.flush().and_then(|_| log.get_ref().sync_all()) {
+                self.table.access_error = Some(format!("Could not save the access log. {e}"));
             }
         }
-        if let Source::Disk(image, _) = self.source {
-            image.inputs.check_unchanged()?
+        if let Source::Disk(image, _) = &mut self.source {
+            image.inputs.check_unchanged()?;
         }
-        Ok(self.table)
+        let result = std::mem::take(&mut self.table);
+        self.table.time_notice = result.time_notice.clone();
+        Ok(result)
+    }
+    #[cfg(test)]
+    pub(super) fn finish(mut self) -> Result<Table> {
+        self.snapshot()
     }
 }

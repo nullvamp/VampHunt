@@ -15,7 +15,7 @@ pub struct Finding {
     evidence_count: i64,
 }
 
-fn db(case_path: &str) -> Result<Connection, String> {
+pub(crate) fn db(case_path: &str) -> Result<Connection, String> {
     let root = Path::new(case_path)
         .canonicalize()
         .map_err(|_| "Open a valid case first.".to_string())?;

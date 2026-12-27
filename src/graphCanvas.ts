@@ -18,6 +18,12 @@ export function createGraphCanvas(
   status: (state: "loading" | "ready" | "error") => void,
 ) {
   const ctx = canvas.getContext("2d")!;
+  // Restore coordinates only when all node identities and links still match.
+  const topology = JSON.stringify([
+    nodes.map((n) => [n.type, n.label]),
+    edges.map((e) => [e.from, e.to, e.label]),
+  ]);
+  let ready = false;
   const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length * 1.6)));
   let points = nodes.map((_, i) => ({
     x: (i % cols) * 90,
@@ -54,7 +60,7 @@ export function createGraphCanvas(
       y: top + p.y * scale,
     }));
     ctx.textAlign = "center";
-    ctx.font = "10px Consolas, monospace";
+    ctx.font = "12px Consolas, monospace";
     edges.forEach((edge, i) => {
       const a = visible[edge.from],
         b = visible[edge.to];
@@ -65,14 +71,10 @@ export function createGraphCanvas(
         Math.min(a.y, b.y) > height
       )
         return;
-      const focused =
-        selected === edge.from || selected === edge.to || selectedEdge === i;
+      const focused = selected === edge.from || selected === edge.to || selectedEdge === i;
       ctx.globalAlpha = focused ? 1 : selected < 0 ? 0.64 : 0.1;
       ctx.strokeStyle = ctx.fillStyle = focused ? "#b4a0f7" : "#637087";
-      ctx.lineWidth = Math.max(
-        0.85,
-        Math.min(4.5, 1 + edge.count * 0.035) * scale,
-      );
+      ctx.lineWidth = Math.max(0.85, Math.min(4.5, 1 + edge.count * 0.035) * scale);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -91,14 +93,12 @@ export function createGraphCanvas(
         ctx.lineTo(x - ux * 7 + uy * 3, y - uy * 7 - ux * 3);
         ctx.fill();
       }
-      if (
-        (labels && (scale > 0.42 || nodes.length < 60 || focused)) ||
-        selectedEdge === i
-      ) {
+      if ((labels && (scale > 0.42 || nodes.length < 60 || focused)) || selectedEdge === i) {
         ctx.fillStyle = "#c7c1e1";
         ctx.fillText(edge.label, (a.x + b.x) / 2, (a.y + b.y) / 2 - 3);
       }
     });
+    const occupied = new Set<string>();
     visible.forEach(({ x, y }, i) => {
       if (x < -120 || y < -60 || x > width + 120 || y > height + 60) return;
       const { type, label } = nodes[i];
@@ -124,13 +124,18 @@ export function createGraphCanvas(
         ctx.lineWidth = focused ? 2 : 1;
         ctx.stroke();
       }
-      if (scale > 0.5 || focused || nodes.length < 25) {
+      const col = Math.floor(x / 100),
+        row = Math.floor(y / 18);
+      const cells = [col + ":" + row, col + 1 + ":" + row, col + ":" + (row + 1), col + 1 + ":" + (row + 1)];
+      if (
+        focused ||
+        ((scale > 0.5 || nodes.length < 25 || neighbors.has(i)) &&
+          (selected < 0 || neighbors.has(i)) &&
+          !cells.some((k) => occupied.has(k)))
+      ) {
+        cells.forEach((k) => occupied.add(k));
         ctx.fillStyle = "#dce5eb";
-        ctx.fillText(
-          label.length > 27 ? label.slice(0, 24) + "…" : label,
-          x,
-          y + r + 14,
-        );
+        ctx.fillText(label.length > 27 ? label.slice(0, 24) + "…" : label, x, y + r + 14);
       }
     });
     ctx.globalAlpha = 1;
@@ -148,10 +153,7 @@ export function createGraphCanvas(
       y = Math.min(...ys);
     const w = Math.max(...xs) - x,
       h = Math.max(...ys) - y;
-    scale = Math.max(
-      0.01,
-      Math.min(1.5, (width - 100) / (w + 32), (height - 110) / (h + 32)),
-    );
+    scale = Math.max(0.01, Math.min(1.5, (width - 100) / (w + 32), (height - 110) / (h + 32)));
     left = (width - w * scale) / 2 - x * scale;
     top = (height - h * scale) / 2 - y * scale;
     schedule();
@@ -180,19 +182,22 @@ export function createGraphCanvas(
   }
   function resize() {
     const ratio = Math.min(window.devicePixelRatio, 2);
+    const oldWidth = width,
+      oldHeight = height;
     width = canvas.clientWidth;
     height = canvas.clientHeight;
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    fit();
+    if (oldWidth && oldHeight && points.length) {
+      left += (width - oldWidth) / 2;
+      top += (height - oldHeight) / 2;
+      schedule();
+    } else fit();
   }
   function hit(x: number, y: number) {
     const radius = Math.max(5, 16 * scale);
-    return points.findIndex(
-      (p) =>
-        Math.hypot(x - left - p.x * scale, y - top - p.y * scale) <= radius,
-    );
+    return points.findIndex((p) => Math.hypot(x - left - p.x * scale, y - top - p.y * scale) <= radius);
   }
   function hitEdge(x: number, y: number) {
     return edges.findIndex(({ from, to }) => {
@@ -203,9 +208,7 @@ export function createGraphCanvas(
       const px = (x - left) / scale - a.x,
         py = (y - top) / scale - a.y;
       const t = (px * dx + py * dy) / (dx * dx + dy * dy);
-      return (
-        t >= 0 && t <= 1 && Math.hypot(px - dx * t, py - dy * t) * scale < 4
-      );
+      return t >= 0 && t <= 1 && Math.hypot(px - dx * t, py - dy * t) * scale < 4;
     });
   }
   const controller = new AbortController();
@@ -239,11 +242,10 @@ export function createGraphCanvas(
       const x = e.offsetX,
         y = e.offsetY;
       if (!drag) {
-        canvas.style.cursor = hit(x, y) >= 0 ? "pointer" : "grab";
+        canvas.style.cursor = hit(x, y) >= 0 || hitEdge(x, y) >= 0 ? "pointer" : "grab";
         return;
       }
-      if (!drag.moved && Math.hypot(x - drag.origin.x, y - drag.origin.y) < 3)
-        return;
+      if (!drag.moved && Math.hypot(x - drag.origin.x, y - drag.origin.y) < 3) return;
       drag.moved = true;
       if (drag.node < 0) {
         left += x - drag.last.x;
@@ -261,7 +263,11 @@ export function createGraphCanvas(
     (e) => {
       if (drag && !drag.moved) {
         focus(drag.node);
-        if (drag.node < 0) selectedEdge = hitEdge(e.offsetX, e.offsetY);
+        if (drag.node < 0) {
+          const edge = hitEdge(e.offsetX, e.offsetY);
+          if (edge >= 0) focus(edges[edge].from);
+          selectedEdge = edge;
+        }
       }
       drag = null;
     },
@@ -274,21 +280,26 @@ export function createGraphCanvas(
     },
     { signal },
   );
-  canvas.addEventListener(
-    "dblclick",
-    (e) => focus(hit(e.offsetX, e.offsetY), true),
-    { signal },
-  );
+  canvas.addEventListener("dblclick", (e) => focus(hit(e.offsetX, e.offsetY), true), { signal });
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
 
-  function layout(mode: LayoutMode, refresh = false) {
+  function layout(mode: LayoutMode, refresh = false, saved?: { topology?: string; positions?: Point[] }) {
+    ready = false;
+    if (
+      saved?.topology === topology &&
+      saved.positions?.length === nodes.length &&
+      saved.positions.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+    ) {
+      cache.set(mode, saved.positions);
+    }
     clear();
     worker?.terminate();
     worker = null;
     const previous = cache.get(mode);
     if (previous && !refresh) {
+      ready = true;
       points = previous.slice();
       fit();
       status("ready");
@@ -301,18 +312,13 @@ export function createGraphCanvas(
       status("error");
     };
     try {
-      const task = new Worker(
-        new URL("./graphLayout.worker.ts", import.meta.url),
-        { type: "module" },
-      );
+      const task = new Worker(new URL("./graphLayout.worker.ts", import.meta.url), { type: "module" });
       worker = task;
       task.onmessage = ({ data }: MessageEvent<Positions>) => {
         if (worker !== task) return;
         const next = nodes.map((_, i) => data["n" + i]);
-        if (
-          next.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))
-        )
-          return fallback();
+        if (next.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return fallback();
+        ready = true;
         points = next;
         cache.set(mode, points.slice());
         if (selected >= 0) focus(selected, true);
@@ -335,16 +341,39 @@ export function createGraphCanvas(
     }
   }
   return {
-    snapshot: () => ({ scale, left, top, selected }),
+    snapshot: () => ({
+      topology: ready ? topology : undefined,
+      positions: ready ? points.slice() : undefined,
+      scale,
+      left,
+      top,
+      selected,
+      width,
+      height,
+      entity: selected >= 0 ? { type: nodes[selected].type, label: nodes[selected].label } : undefined,
+    }),
     restore: (value: {
       scale: number;
       left: number;
       top: number;
       selected: number;
+      topology?: string;
+      width?: number;
+      height?: number;
+      entity?: { type: string; label: string };
     }) => {
-      if (value.selected >= 0 && value.selected < nodes.length)
-        focus(value.selected);
-      ({ scale, left, top } = value);
+      const i = value.entity
+        ? nodes.findIndex((n) => n.type === value.entity!.type && n.label === value.entity!.label)
+        : value.selected;
+      if (value.topology !== topology) {
+        if (value.entity && i >= 0) focus(i, true);
+        return;
+      }
+      if (i >= 0 && i < nodes.length) focus(i);
+      else if (value.entity) return;
+      scale = value.scale;
+      left = value.left + (width - (value.width || width)) / 2;
+      top = value.top + (height - (value.height || height)) / 2;
       schedule();
     },
     clear,
@@ -360,9 +389,7 @@ export function createGraphCanvas(
     },
     find: (query: string) => {
       const term = query.trim().toLowerCase();
-      const index = nodes.findIndex((n) =>
-        n.label.toLowerCase().includes(term),
-      );
+      const index = nodes.findIndex((n) => n.label.toLowerCase().includes(term));
       if (term && index >= 0) focus(index, true);
     },
     destroy: () => {

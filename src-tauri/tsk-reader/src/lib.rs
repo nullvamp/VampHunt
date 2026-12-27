@@ -86,6 +86,7 @@ extern "C" {
         ctx: *mut c_void,
         item: Item,
     ) -> i32;
+    pub fn vh_browser_link(browser: *mut c_void, index: usize, out: *mut u8, capacity: usize) -> usize;
     pub fn vh_browser_info(browser: *mut c_void, index: usize, out: *mut BrowserInfo) -> i32;
     pub fn vh_browser_read(
         browser: *mut c_void,

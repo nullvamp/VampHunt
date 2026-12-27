@@ -43,6 +43,7 @@ export function ExitConfirmation({ dialogRef, activity }: Props) {
     closing.current = true;
     try {
       // Calling close() here would trigger the confirmation a second time.
+      window.dispatchEvent(new Event("vamphunt:save"));
       await appWindow.destroy();
     } catch {
       closing.current = false;

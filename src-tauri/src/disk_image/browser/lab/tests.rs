@@ -136,6 +136,8 @@ fn query(path: &Path, language: Language, code: &str) -> Job {
         selection: None,
         language,
         code: code.to_owned(),
+        mount: None,
+        terminal: None,
     }
 }
 #[test]
@@ -284,4 +286,76 @@ fn read_only_sql_and_reproducible_history() {
     assert_eq!(history::history(&case.path).unwrap()[0], r);
     assert!(history::save(&query(root, Bash, "find ."), &r).is_err());
     assert_eq!(history::csv(" =1+1"), "\"' =1+1\"");
+}
+
+#[test]
+fn selects_wrapped_system_and_confines_drive_aliases() {
+    let (_tmp, source) = sample();
+    for path in ["Host/C$/Windows/Temp", "Host/D/Reports", "Host/C$/Users"] {
+        fs::create_dir_all(source.join(path)).unwrap();
+    }
+    let data =
+        layout::inspect(serde_json::from_value(json!({"source":source,"image":false})).unwrap())
+            .unwrap();
+    assert_eq!(data["roots"][0]["path"], "Host/C$");
+    assert_eq!(data["roots"][0]["drive"], "C");
+    assert_eq!(data["roots"][0]["system"], "Windows");
+    let mut m: Mount = serde_json::from_value(
+        json!({"root":"Host/C$","drive":"C","system":"Windows","siblings":{"D":"Host/D"}}),
+    )
+    .unwrap();
+    assert!(m.validate().is_ok());
+    m.start = vec!["Windows".into(), "Temp".into()];
+    assert!(m.validate().is_ok());
+    for unsafe_part in ["..", ".", "x/y", "E:", "a\\b", "a\nb"] {
+        m.start = vec![unsafe_part.into()];
+        assert!(m.validate().is_err());
+    }
+    m.start.clear();
+    m.siblings.insert("D".into(), "Other/D".into());
+    assert!(m.validate().is_err());
+    m.siblings.clear();
+    for path in ["../host", "/etc", "X:", "a\\b", "x//y", ".", "a/../b"] {
+        m.root = path.into();
+        assert!(m.validate().is_err());
+    }
+}
+#[test]
+fn path_suggestions_respect_shell_case_and_never_leave_source() {
+    let (_tmp, source) = sample();
+    let inspect = |lang: &str, path: Vec<&str>, prefix: &str| {
+        layout::inspect(
+            serde_json::from_value(json!({
+                "source":source,"image":false,
+                "completion":{"language":lang,"components":path,"prefix":prefix}
+            }))
+            .unwrap(),
+        )
+    };
+    assert_eq!(
+        inspect("powershell", vec!["sub FOLDER"], "A.").unwrap(),
+        json!([{"name":"a.TXT","folder":false}])
+    );
+    assert!(inspect("zsh", vec!["sub folder"], "a").is_err());
+    assert!(inspect("bash", vec![".."], "").is_err());
+    assert!(inspect("powershell", vec!["C:\\Windows"], "").is_err());
+    assert_eq!(inspect("bash", vec![], "Sub").unwrap()[0]["folder"], true);
+}
+#[test]
+fn scopes_sessions_to_the_case_shell_and_mount() {
+    let (_tmp, source) = sample();
+    let mut j = query(&source, Bash, "pwd");
+    j.terminal = Some(uuid::Uuid::new_v4().to_string());
+    let key = terminal::scope(&j);
+    j.code = "cd /var".into();
+    assert_eq!(key, terminal::scope(&j));
+    j.case.push('2');
+    assert_ne!(key, terminal::scope(&j));
+    j.case.pop();
+    j.language = Language::PowerShell;
+    assert_ne!(key, terminal::scope(&j));
+    j.language = Bash;
+    j.mount =
+        Some(serde_json::from_value(json!({"root":"","drive":"C","system":"Linux"})).unwrap());
+    assert_ne!(key, terminal::scope(&j));
 }

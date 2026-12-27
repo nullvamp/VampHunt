@@ -28,6 +28,7 @@ export function commandHint(language: Language, code: string): string | undefine
     if (!command) continue;
     const key = ps ? command.toLowerCase() : command;
     if (defined.has(key) || !Object.hasOwn(hints, key)) continue;
+    if (["ps","get-process","get-service"].includes(key)) return "Offline evidence has no live process or service list. "+hints[key as keyof typeof hints];
     return languages[language] + " · Line " + (index + 1) + " · " + command +
       " isn’t installed in the VM. " + hints[key as keyof typeof hints];
   }
@@ -238,6 +239,8 @@ export const fieldLabel: Record<string, string> = {
   id: "ID",
 };
 export type Data = {
+  cwd?: string;
+  ended?: boolean;
   columns: string[];
   rows: string[][];
   total: number;
@@ -254,6 +257,9 @@ export type Data = {
   time_notice?: string;
 };
 export type Run = {
+  terminal?: string;
+  cwd?: string;
+  mount?: { root: string; drive: string; system: string };
   source: string;
   volume: number | null;
   volume_folder: string | null;
@@ -300,9 +306,14 @@ export function searchRows(rows: string[][], text: string) {
   return q ? rows.filter((r) => r.some((c) => c.toLowerCase().includes(q))) : rows;
 }
 export function sourceLabel(run: Run) {
-  return run.language === "sql"
-    ? "Parsed events"
-    : run.source + (run.volume === null ? "" : " · " + run.volume_folder);
+  if (run.language === "sql") return "Parsed events";
+  let name=run.source + (run.volume === null ? "" : " · " + run.volume_folder);
+  if (run.mount && typeof run.mount.root==="string" && typeof run.mount.drive==="string") {
+    const drive = run.language === "powershell" ? run.mount.drive + ":\\" : "/";
+    name+=" · "+(run.mount.root || "Root")+" as "+drive;
+  }
+  if (run.terminal) name+=" · Terminal";
+  return name;
 }
 export function findingText(run: Run, columns: string[], row: string[]) {
   return [

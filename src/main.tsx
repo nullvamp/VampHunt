@@ -31,6 +31,8 @@ import {
   X,
 } from "lucide-react";
 import "./styles.css";
+import "./Polish.css";
+import { ArrowLeftToLine, ArrowRightFromLine, Download, Clock3 } from "lucide-react";
 import { Feedback, OptionSwitch, type Tone, type Notice } from "./Feedback";
 import { discoveryNotice, imageHint, importFailure, savedInventoryNotice } from "./evidenceFeedback";
 import { LinuxContext, type HostContext } from "./LinuxContext";
@@ -51,7 +53,7 @@ import {
   type LeadFilter,
   type ScanScope,
 } from "./RuleMatches";
-import { EventTable, type TimelineEvent } from "./EventTable";
+import { EventTable, type CellFilter, columnLabels, type TimelineEvent } from "./EventTable";
 import { defaultEventTextSize, EventTextSize, eventTextSizes } from "./EventTextSize";
 import {
   batchJobId,
@@ -131,6 +133,12 @@ type EventPage = {
   page_size: number;
 };
 type EventFilter = {
+  sort?: string;
+  ascending?: boolean;
+  cells?: CellFilter[];
+  lead?: number;
+  edge?: Relationship;
+  context?: string;
   search: string;
   artifact_type: string[];
   event_type: string[];
@@ -209,6 +217,27 @@ type ParserJob = {
   normalized_events: number;
   message: string;
 };
+type BatchMeter = {start:number;total:number;index:number;name:string;errors:number};
+function BatchProgress({meter}: {meter:BatchMeter}) {
+  const [,tick]=useState(0);
+  useEffect(()=>{const id=setInterval(()=>tick(i=>i+1),1000);return ()=>clearInterval(id)},[]);
+  const elapsed=(performance.now()-meter.start)/1000;
+  const duration=(seconds:number)=>Math.floor(seconds/60)+"m "+Math.floor(seconds%60)+"s";
+  const remaining=meter.index ? Math.max(0, elapsed/meter.index*(meter.total-meter.index)) : 0;
+  return <div className="batch-progress">
+    <strong>{meter.index+1} of {meter.total} · {meter.name}</strong>
+    <span>{duration(elapsed)} elapsed{meter.index>=2 && remaining>0 ? " · About "+duration(remaining)+" left":""}
+      {meter.errors>0 && " · "+meter.errors+" failed"}</span>
+    <progress aria-label="Jobs finished" max={meter.total} value={meter.index}/>
+  </div>
+}
+function parserAdvice(message:string) {
+  if (/denied|permission|locked|sharing violation/i.test(message)) return "Check read access and close any program locking the file.";
+  if (/no space|disk full|space on the disk/i.test(message)) return "Free space on the case drive before retrying.";
+  if (/not found|cannot find|missing file/i.test(message)) return "Reconnect the evidence drive and refresh the inventory.";
+  if (/corrupt|truncat|invalid format/i.test(message)) return "Check the source file against the original collection.";
+  return "Check the input path and the parser message before retrying.";
+}
 type ParserResult = {
   job_id: string;
   status: string;
@@ -614,6 +643,7 @@ function App() {
   const [imageProgress, setImageProgress] = useState<ImageProgress | null>(null);
   const [stoppingImage, setStoppingImage] = useState(false);
   const [parserError, setParserError] = useState<string>();
+  const [batchMeter,setBatchMeter]=useState<BatchMeter>();
   const [batchRunning, setBatchRunning] = useState(false);
   const [savedEvidence, setSavedEvidence] = useState<SavedEvidence | null>(null);
   // The text field in Evidence can contain an unfinished edit. Only a
@@ -637,7 +667,7 @@ function App() {
   } | null>(null);
   const [notice, setNotice] = useState<(Notice & { scope: View | "parser" | "app" })>();
   const [working, setBusy] = useState(false);
-  const [view, setView] = useState<View>("case");
+  const [view, setCurrentView] = useState<View>("case");
   function notify(tone: Tone, text: string, scope: View | "parser" | "app" = view) {
     setNotice({ tone, text, scope });
   }
@@ -645,6 +675,7 @@ function App() {
   function dismissNotice() {
     setNotice(undefined);
   }
+  const [labTarget,setLabTarget]=useState<import("./ImageExplorer").FolderTarget>();
   const [labLoaded, setLabLoaded] = useState(false);
   const [labBusy, setLabBusy] = useState(false);
   useEffect(() => { if (view === "scripts") setLabLoaded(true); }, [view]);
@@ -662,6 +693,7 @@ function App() {
   const [originalTimes, setOriginalTimes] = useState(false);
   const [jobs, setJobs] = useState<ParserJob[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [scanSteps,setScanSteps]=useState<string[]>([]);
   const [scanStage, setScanStage] = useState("");
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<{ path: string; profile: EvidenceProfile } | null>(null);
@@ -728,16 +760,28 @@ function App() {
     }
   }, [eventDensity, eventTextSize]);
   const [filterOptions, setFilterOptions] = useState(emptyOptions);
-  const [visibleColumns, setVisibleColumns] = useState<string[]>([
-    "time",
-    "type",
-    "host",
-    "user",
-    "process",
-    "path",
-    "summary",
-    "source",
-  ]);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(() => {
+    try {
+      const cols = JSON.parse(readExplorerSetting("columns") || "null");
+      if (Array.isArray(cols) && cols.length && new Set(cols).size === cols.length &&
+          cols.every(c => Object.prototype.hasOwnProperty.call(columnLabels,c))) return cols;
+    } catch {}
+    return Object.keys(columnLabels);
+  });
+  const tablePosition = useRef({row:0, left:0, atEnd:false});
+  const [jumpOpen,setJumpOpen] = useState(false);
+  const [collapsed,setCollapsed] = useState(() => readExplorerSetting("collapsed")==="true");
+  useEffect(() => {
+    try {
+      localStorage.setItem("vamphunt:explorer-columns",JSON.stringify(visibleColumns));
+      localStorage.setItem("vamphunt:explorer-collapsed",String(collapsed));
+    } catch {}
+  },[visibleColumns,collapsed]);
+  function setView(next: View) {
+    if (view==="connections" && next!==view) graphResume.current=graphState.current?.() ?? graphResume.current;
+    setJumpOpen(false);
+    setCurrentView(next);
+  }
   function snapshot() {
     const scroll = [".workspace", ".event-table", ".lead-list-modern"].map(selector => {
       const el = document.querySelector(selector);
@@ -747,19 +791,63 @@ function App() {
       selectedEvents, eventId:sourceRecord?.event_id, leadFilter:lastLeadFilter.current, reportTab,
       findingTitle, findingSeverity, findingNotes, reportSeverities, includeReportFindings, includeReportLeads,
       evidencePath, allYara, casesRoot, backupDirectory, caseAction, openPath, caseName, examiner,
-      importPath, scroll, graph:graphState.current?.(), lastScan, preview, browseSource };
+      importPath, scroll, graph:graphState.current?.()??graphResume.current, lastScan, preview, browseSource };
   }
   type Snapshot = ReturnType<typeof snapshot>;
   const restoring = useRef<Snapshot | null>(null);
   const graphState = useRef<(() => import("./GraphView").GraphState) | null>(null);
   const graphResume = useRef<import("./GraphView").GraphState | undefined>(undefined);
   const inspected = useRef<number | undefined>(undefined);
+  const saveWork = useRef(()=>{});
+  const storageWarning = useRef(false);
+  saveWork.current = () => {
+    if (!activeCase || currentCase.current!==activeCase || restoring.current) return;
+    const key="vamphunt:work:"+activeCase.path;
+    try {
+      const work={
+        id:activeCase.id, view, eventFilter, appliedFilter:lastFilter.current, position:tablePosition.current,
+        eventId:sourceRecord?.event_id??inspected.current, showFilters, selectedEvents, leadFilter:lastLeadFilter.current, reportTab,
+        findingTitle, findingNotes, findingSeverity, reportSeverities, includeReportFindings, includeReportLeads,
+        graph:graphState.current?.()??graphResume.current, browseSource, evidencePath,
+      };
+      try {localStorage.setItem(key,JSON.stringify(work))}
+      catch {
+        // Preserve text drafts first if the WebView profile is almost full.
+        localStorage.setItem(key,JSON.stringify({...work,graph:undefined}));
+      }
+    } catch {
+      if (!storageWarning.current) {
+        storageWarning.current=true;
+        notify("warning","Could not save your place on this device. Save any unfinished findings before closing.","app");
+      }
+    }
+  };
+  useEffect(()=>{
+    const save=()=>saveWork.current();
+    let timer=0;
+    const schedule=()=>{window.clearTimeout(timer);timer=window.setTimeout(save,350)};
+    const events=["input","change","click","scroll","pointerup","wheel"];
+    events.forEach(name=>window.addEventListener(name,schedule,true));
+    window.addEventListener("vamphunt:save",save);
+    window.addEventListener("pagehide",save);
+    return ()=>{
+      window.clearTimeout(timer);
+      events.forEach(name=>window.removeEventListener(name,schedule,true));
+      window.removeEventListener("vamphunt:save",save);
+      window.removeEventListener("pagehide",save);
+    };
+  },[]);
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>saveWork.current(),400);
+    return ()=>window.clearTimeout(timer);
+  },[view,activeCase,selectedEvents,eventPage,sourceRecord,findingTitle,findingNotes]);
 
   async function restartUpdate() {
     if (busy || running || updates.task || !updates.staged) return;
     const token = crypto.randomUUID().replaceAll("-", "");
     setRestarting(true);
     try {
+      window.dispatchEvent(new Event("vamphunt:save"));
       const value = {...snapshot(), maximized:await desktopWindow.isMaximized()};
       const data=JSON.stringify(value);
       localStorage.setItem("vamphunt:resume:"+token,data);
@@ -936,8 +1024,20 @@ function App() {
     setFindings([]);
     setLeadCounts(null);
     lastLeadFilter.current = saved?.leadFilter??null;
+    if(!saved){
+      setReportSeverities([...reportSeverityOptions]);
+      setIncludeReportFindings(true);
+      setIncludeReportLeads(true);
+    }
     setReportTab(saved?.reportTab??"findings");
-    if(!saved)graphResume.current=undefined;
+    graphResume.current=saved?.graph;
+    inspected.current=saved?.eventId;
+    if(saved) {
+      setFindingTitle(saved.findingTitle); setFindingNotes(saved.findingNotes); setFindingSeverity(saved.findingSeverity);
+      setIncludeReportFindings(saved.includeReportFindings);setIncludeReportLeads(saved.includeReportLeads);
+      setReportSeverities(saved.reportSeverities);
+      setCurrentView(saved.view);
+    } else tablePosition.current={row:0,left:0,atEnd:false};
     if (!activeCase) {
       setOverview(null);
       return;
@@ -1020,12 +1120,16 @@ function App() {
   async function runDetections() {
     if (busy || running || !activeCase || !scanPath) return;
     setScanError("");
+    setScanSteps([]);
     setScanStage("Starting scan");
     let finished = false;
     notify("progress", "Checking the selected evidence and choosing compatible rules…");
     try {
       const onProgress = new Channel<string>((stage) => {
-        if (!finished && currentCase.current === activeCase) setScanStage(stage);
+        if (!finished && currentCase.current === activeCase) {
+          setScanStage(stage);
+          setScanSteps(steps=>[...steps,stage]);
+        }
       });
       const result = await invoke<DetectionRunSummary>("run_detection_scan", {
         casePath: activeCase.path,
@@ -1057,6 +1161,27 @@ function App() {
       setLeadCounts(null);
       setScanRevision((value) => value + 1);
     }
+  }
+  async function draftLead(lead: import("./RuleMatches").DetectionLead) {
+    if (!activeCase || busy) return;
+    setBusy(true);
+    try {
+      const ids=await invoke<number[]>("linked_events",{casePath:activeCase.path,leadId:lead.id});
+      if(currentCase.current!==activeCase)return;
+      const merged=Array.from(new Set([...selectedEvents,...ids]));
+      if (merged.length>2000) throw Error("Select fewer events before adding this match.");
+      setSelectedEvents(merged);
+      if(!findingTitle.trim()) {
+        setFindingTitle(lead.title);
+        if(["Critical","High","Medium","Low"].includes(lead.severity)) setFindingSeverity(lead.severity);
+      }
+      const note=[lead.title,lead.source+" · "+lead.rule_id,lead.target].join("\n");
+      setFindingNotes(current=>current.includes(note)?current:[current,note].filter(Boolean).join("\n\n"));
+      if (completed.connections) { setReportTab("findings"); setView("report"); }
+      notify("success","Added to the finding draft."+(merged.length?"":" Select supporting events in Event explorer.")+
+        (completed.connections?"":" Finish Connections to open Report."),"app");
+    } catch (e) { showError(String(e)); }
+    finally { setBusy(false); }
   }
   async function createFinding() {
     if (!activeCase) return;
@@ -1188,10 +1313,27 @@ function App() {
         ? saved
         : root;
     const path = discovery?.path ?? (restore ? hint : root);
+    if (restore && !restoring.current) {
+      try {
+        const saved=JSON.parse(localStorage.getItem("vamphunt:work:"+value.path)||"null");
+        if (saved?.id===value.id && Array.isArray(saved.selectedEvents) && Array.isArray(saved.reportSeverities)) {
+          const state=restoredProgress(history,summary?.events??0,!!discovery,discovery?.path,detectedSystem(discovery?.inventory));
+          const allowed:Record<View,boolean>={case:true,evidence:true,image:true,detections:true,scripts:true,
+            jobs:state.validated,connections:state.parsed,report:state.parsed&&!!summary?.relationships,explorer:!!summary?.events};
+          const resume:View=Object.prototype.hasOwnProperty.call(allowed,saved.view) && allowed[saved.view as View]?saved.view:"case";
+          restoring.current={...snapshot(),...saved,activeCase:value,view:resume,
+            browseSource:typeof saved.browseSource==="string" && !/^[\\/]{2}/.test(saved.browseSource) &&
+              saved.browseSource===discovery?.inventory?.disk_image?.source?saved.browseSource:""};
+          tablePosition.current=saved.position??{row:0,left:0,atEnd:false};
+        }
+      } catch { restoring.current=null; }
+    }
     currentCase.current = value;
     setActiveCase(value);
     setLabLoaded(false);
-    setBrowseSource("");
+    setLabTarget(undefined);
+    storageWarning.current=false;
+    setBrowseSource(restoring.current?.browseSource??"");
     setRecoverDeleted(true);
     setCompact(false);setIncludeDisk(false);
     setRecoverFree(false);
@@ -1200,6 +1342,7 @@ function App() {
     setSavedEvidence(discovery);
     setScanError("");
     setLastScan(null);
+    setScanSteps([]);
     setPreview(null);
     setAllYara(false);
     setOverview(summary);
@@ -1229,11 +1372,12 @@ function App() {
     setParserError(undefined);
   }
 
-  async function exportTimeline() {
+  async function exportTimeline(filtered = false) {
     if (!activeCase) return;
     setBusy(true);
     try {
-      const path = await invoke<string>("export_timeline_csv", {
+      const path = await invoke<string>(filtered?"export_filtered_csv":"export_timeline_csv", {
+        ...(filtered ? {filter:lastFilter.current} : {}),
         casePath: activeCase.path,
       });
       if (await refreshGeneratedReports()) notify("success", `Timeline CSV saved: ${path}`);
@@ -1539,6 +1683,7 @@ function App() {
         casePath: target.path,
         expectedId: target.id,
       });
+      for(const key of ["work","lab-draft","image-location"]) localStorage.removeItem("vamphunt:"+key+":"+target.path);
       forgetRecentCase(target);
       if (activeCase?.path === target.path) {
         setActiveCase(null);
@@ -1576,8 +1721,9 @@ function App() {
         casePath: activeCase.path, filter: next, requestId,
       });
       if (eventRequest.current !== requestId || currentCase.current !== activeCase) return;
-      lastFilter.current = next;
+      lastFilter.current = {...next,page:page.page};
       setEventPage(page);
+      setEventFilter(draft=>draft.page===next.page && draft.page!==page.page ? {...draft,page:page.page}:draft);
     } catch (error) {
       if (eventRequest.current === requestId) setEventError(String(error));
     } finally {
@@ -1588,7 +1734,22 @@ function App() {
     }
   }, [activeCase]);
 
+  function related(scope: Partial<EventFilter>) {
+    const next = {...emptyFilter,...scope};
+    lastFilter.current = next;
+    setEventFilter(next);
+    setShowFilters(false);
+    setSourceRecord(null);
+    inspected.current = undefined;
+    tablePosition.current = {row:0,left:0,atEnd:false};
+    setView("explorer");
+  }
   function applyEventFilter(next: EventFilter) {
+    stopSearch();
+    tablePosition.current = {row:0,left:tablePosition.current.left,atEnd:false};
+    sourceRequest.current++;
+    setSourceRecord(null);
+    setJumpOpen(false);
     setEventFilter(next);
     void requestPage(next);
   }
@@ -1629,7 +1790,7 @@ function App() {
   function toggleColumn(column: string) {
     setVisibleColumns((current) =>
       current.includes(column)
-        ? current.filter((value) => value !== column)
+        ? current.length===1 ? current : current.filter((value) => value !== column)
         : [...current, column],
     );
   }
@@ -1685,10 +1846,12 @@ function App() {
     }
   }
 
-  async function parseDiscovered(retry?: ParserJob) {
+  async function parseDiscovered(retry?: ParserJob | "all") {
     if (!activeCase || !inventory || !parserReady) return;
-    const task = retry && retryable.get(retry);
-    const tasks = retry ? (task ? [task] : []) : parserTasks;
+    const tasks: {task:Artifact;previous?:ParserJob}[] = retry
+      ? Array.from(retryable, ([previous,task])=>({previous,task})).filter(pair=>retry==="all"||pair.previous===retry)
+      : parserTasks.map(task=>({task}));
+    const start=performance.now();
     if (!tasks.length) {
       notify("warning", "No supported artifacts are ready to parse.", "parser");
       return;
@@ -1701,12 +1864,13 @@ function App() {
     const failed: string[] = [];
     try {
       for (let index = 0; index < tasks.length; index += 1) {
-        const task = tasks[index];
+        const {task,previous} = tasks[index];
+        setBatchMeter({start,index,total:tasks.length,name:task.kind,errors:failed.length});
         notify("progress", `Parsing ${index + 1} of ${tasks.length}: ${task.kind}`, "parser");
         try {
           const result = await executeParser(
             task,
-            retry ? retryJobId(retry.job_id) : batchJobId(batch, tasks.length, index),
+            previous ? retryJobId(previous.job_id) : batchJobId(batch, tasks.length, index),
           );
           if (result.status === "completed") completed += 1;
           else if (result.status === "cancelled") {
@@ -1728,6 +1892,7 @@ function App() {
     } catch (error) {
       notify("error", String(error), "parser");
     } finally {
+      setBatchMeter(undefined);
       setBatchRunning(false);
     }
   }
@@ -1762,6 +1927,14 @@ function App() {
     () => parserProgress(jobs, evidencePath, parserSystem),
     [jobs, evidencePath, parserSystem],
   );
+  const jobGroups=useMemo(()=>{
+    const groups=new Map<string,ParserJob[]>();
+    for (const job of jobs) {
+      if (!groups.has(job.parser)) groups.set(job.parser,[]);
+      groups.get(job.parser)!.push(job);
+    }
+    return Array.from(groups);
+  },[jobs]);
   const retryable = useMemo(() => {
     const matches = new Map<ParserJob, Artifact>();
     if (progress.failed.length === 0) return matches;
@@ -1782,7 +1955,7 @@ function App() {
     ? savedInventoryNotice(evidence?.available !== false && (!inventory || inventory.has_readable_evidence), inventory)
     : undefined;
   function exploreImage() {
-    setBrowseSource(imageSource ?? "");
+    setBrowseSource(view==="evidence" ? imageSource||browseSource : browseSource||imageSource||"");
     setView("image");
   }
   const completed = workflowProgress({
@@ -1831,7 +2004,7 @@ function App() {
           : undefined
         }
       />
-      <main className={"shell"+(showUpdates?" showing-updates":"")} {...(restarting?{inert:""}:{})}>
+      <main className={"shell"+(collapsed?" compact-nav":"")+(showUpdates?" showing-updates":"")} {...(restarting?{inert:""}:{})}>
       <aside>
         <div className="brand">
           <div className="mark">
@@ -1841,8 +2014,15 @@ function App() {
             <strong>VampHunt</strong>
             <span>Evidence into answers</span>
           </div>
+          <button className="sidebar-toggle" aria-label={collapsed?"Expand sidebar":"Collapse sidebar"}
+            title={collapsed?"Expand sidebar":"Collapse sidebar"} aria-expanded={!collapsed} aria-controls="case-navigation"
+            onClick={()=>setCollapsed(c=>!c)}>
+            {collapsed
+              ? <ArrowRightFromLine size={20} strokeWidth={1.7} aria-hidden="true" />
+              : <ArrowLeftToLine size={20} strokeWidth={1.7} aria-hidden="true" />}
+          </button>
         </div>
-        <nav className="sidebar-nav" aria-label="Case navigation" onClickCapture={e=>{
+        <nav id="case-navigation" className="sidebar-nav" aria-label="Case navigation" onClickCapture={e=>{
           if((e.target as HTMLElement).closest("button:not(:disabled)"))setShowUpdates(false);
         }}>
           <WorkflowNav
@@ -1858,7 +2038,7 @@ function App() {
           <div className="tool-links">
             <button
               disabled={!activeCase}
-              title={activeCase ? "Browse a disk image read-only" : "Open a case first"}
+              title={activeCase ? "Image explorer · Read-only" : "Open a case first"}
               className={view === "image" ? "active" : ""}
               aria-current={view === "image" ? "page" : undefined}
               onClick={exploreImage}
@@ -1869,7 +2049,7 @@ function App() {
             </button>
             <button
               disabled={!hasParsedRecords}
-              title={!hasParsedRecords ? "Parse evidence before opening Event explorer" : undefined}
+              title={!hasParsedRecords ? "Parse evidence before opening Event explorer" : "Event explorer"}
               className={view === "explorer" ? "active" : ""}
               aria-current={view === "explorer" ? "page" : undefined}
               onClick={() => setView("explorer")}
@@ -1880,7 +2060,7 @@ function App() {
             </button>
             <button
               disabled={!activeCase}
-              title={activeCase ? "Scan or review leads" : "Open a case first"}
+              title={activeCase ? "Rule matches" : "Open a case first"}
               className={view === "detections" ? "active" : ""}
               aria-current={view === "detections" ? "page" : undefined}
               onClick={() => setView("detections")}
@@ -1893,7 +2073,7 @@ function App() {
               disabled={!activeCase}
               className={view === "scripts" ? "active" : ""}
               aria-current={view === "scripts" ? "page" : undefined}
-              title={activeCase ? "Search a folder, disk image or parsed case data" : "Open a case first"}
+              title={activeCase ? "Script Lab" : "Open a case first"}
               onClick={() => setView("scripts")}
             >
               {labBusy ? <LoaderCircle className="scan-spinner" size={16} /> : <SquareTerminal size={16} aria-hidden="true" />}
@@ -1902,7 +2082,7 @@ function App() {
             </button>
           </div>
         </nav>
-        <button className="updates-nav" aria-current={showUpdates?"page":undefined} onClick={()=>setShowUpdates(!showUpdates)}>
+        <button className="updates-nav" title="Updates" aria-current={showUpdates?"page":undefined} onClick={()=>setShowUpdates(!showUpdates)}>
           <RefreshCw size={15} className={updates.task?"scan-spinner":""}/>Updates
           {updates.staged?<b>Restart</b>:updates.count>0?<b>{updates.count}</b>:updates.items.some(i=>i.status==="error")?<b>!</b>:null}
         </button>
@@ -1931,6 +2111,7 @@ function App() {
               className="case-switch"
               disabled={busy}
               onClick={() => {
+                window.dispatchEvent(new Event("vamphunt:save"));
                 currentCase.current = null;
                 setActiveCase(null);
                 dismissNotice();
@@ -2183,7 +2364,7 @@ function App() {
         )}
         {activeCase && (view === "scripts" || labLoaded) && (
           <Suspense fallback={view === "scripts" ? <Feedback tone="progress">Opening Script Lab…</Feedback> : null}>
-            <ScriptLab key={activeCase.path} casePath={activeCase.path} active={view === "scripts"}
+            <ScriptLab target={labTarget} key={activeCase.path} casePath={activeCase.path} active={view === "scripts"}
               evidence={evidencePath.trim()} image={imageSource || (!evidencePath.trim() && browseSource) || undefined}
               os={evidence ? parserSystem : undefined} ready={hasParsedRecords}
               busy={busy} working={setLabBusy} openUpdates={()=>setShowUpdates(true)}
@@ -2191,7 +2372,7 @@ function App() {
           </Suspense>
         )}
         {activeCase && view === "image" && (
-          <ImageExplorer key={activeCase.path} caseKey={activeCase.path} initialSource={browseSource} onSource={setBrowseSource} formatSize={humanSize} />
+          <ImageExplorer labBusy={labBusy} openLab={target=>{setLabTarget(target);setView("scripts")}} key={activeCase.path} caseKey={activeCase.path} initialSource={browseSource} onSource={setBrowseSource} formatSize={humanSize} />
         )}
         {activeCase && view === "evidence" && (
           <>
@@ -2240,6 +2421,7 @@ function App() {
                   <progress aria-label="Disk image import" value={imageProgress.total ? imageProgress.bytes : undefined} max={imageProgress.total || 1} />
                 </div>
               )}
+              {batchMeter && <BatchProgress meter={batchMeter}/>}
               {(!imageProgress || activeNotice?.tone === "error") && feedback}
               <div className="evidence-actions">
                 {imageSource && !validating && (
@@ -2329,6 +2511,7 @@ function App() {
               )}
             </div>
             {feedback}
+            {batchMeter && <BatchProgress meter={batchMeter}/>}
             {!running && (progress.failed.length > 0 || progress.excluded.length > 0) && (
               <div className="job-review">
                 <strong>
@@ -2336,9 +2519,11 @@ function App() {
                   {progress.failed.length > 0 && ` · ${progress.failed.length} failed`}
                   {progress.excluded.length > 0 && ` · ${progress.excluded.length} not required`}
                 </strong>
+                {retryable.size>1 && <button className="retry-group" disabled={busy||!parserReady||!scanPath}
+                  onClick={()=>void parseDiscovered("all")}><RefreshCw size={13}/>Retry {retryable.size} failed jobs</button>}
                 {progress.failed.map(job => (
                   <div key={job.job_id}>
-                    <Feedback compact tone="error"><strong>{job.parser}</strong> · {job.message}<code>{readablePath(job.input)}</code></Feedback>
+                    <Feedback compact tone="error"><strong>{job.parser}</strong> · {job.message} {parserAdvice(job.message)}<code>{readablePath(job.input)}</code></Feedback>
                     {retryable.has(job) && <button disabled={busy || !parserReady || !scanPath}
                       title={!scanPath ? "Evidence unavailable" : !parserReady ? "Restore Vamparser in Updates" : "Run only this job"}
                       onClick={() => void parseDiscovered(job)}><RefreshCw size={13} />Retry</button>}
@@ -2360,8 +2545,10 @@ function App() {
                 No parser jobs have been run for this case.
               </p>
             ) : (
-              <div className="job-list">
-                {jobs.map((job) => (
+              <div className="job-list" aria-label="Job history by parser">
+                {jobGroups.map(([name,group])=><details className="job-group" key={name}>
+                  <summary>{name} {group.some(j=>j.status==="failed"||j.status==="normalization_failed") && <small className="has-errors">Includes failed attempts</small>} <span>{group.length} {group.length===1?"job":"jobs"} · {group.reduce((total,job)=>total+(job.normalized_events||0),0).toLocaleString()} events</span></summary>
+                  {group.map((job) => (
                   <article key={job.job_id}>
                     <span className={`job-state ${job.status}`}>
                       {job.status.replace("_", " ")}
@@ -2372,7 +2559,7 @@ function App() {
                       <small>
                         {job.phase} ·{" "}
                         <UtcTime value={job.started_utc} />
-                        {job.normalized_events
+                        {job.status==="completed"
                           ? ` · ${job.normalized_events.toLocaleString()} events`
                           : ""}
                       </small>
@@ -2382,6 +2569,7 @@ function App() {
                     </code>
                   </article>
                 ))}
+                </details>)}
               </div>
             )}
           </section>
@@ -2391,7 +2579,9 @@ function App() {
             key={activeCase.path}
             casePath={activeCase.path}
             lastFilter={lastLeadFilter}
-            scanStage={scanStage}
+            scanStage={scanStage} scanSteps={scanSteps}
+            onEvents={lead=>related({lead:lead.id,context:"Rule · "+lead.title})}
+            onFinding={draftLead}
             revision={scanRevision+updates.revision}
             evidencePath={readablePath(scanPath)}
             unavailable={evidence?.available === false}
@@ -2565,7 +2755,7 @@ function App() {
                           <label key={column}>
                             <input
                               type="checkbox"
-                              checked={visibleColumns.includes(column)}
+                              checked={visibleColumns.includes(column)} disabled={visibleColumns.length===1 && visibleColumns[0]===column}
                               onChange={() => toggleColumn(column)}
                             />
                             {column}
@@ -2606,6 +2796,16 @@ function App() {
                 </div>
               )}
 
+              {(lastFilter.current.context || lastFilter.current.cells?.length || lastFilter.current.from_utc) ? (
+                <div className="scope-chips">
+                  {lastFilter.current.context && <button title="Remove link filter" onClick={()=>applyEventFilter({...lastFilter.current,context:undefined,lead:undefined,edge:undefined,page:0})}>
+                    <span>{lastFilter.current.context}</span><X size={13}/></button>}
+                  {lastFilter.current.from_utc && <button onClick={()=>applyEventFilter({...lastFilter.current,from_utc:"",page:0})}>
+                    From {lastFilter.current.from_utc.replace("T"," ")} UTC<X size={13}/></button>}
+                  {lastFilter.current.cells?.map((c,i)=><button key={i} title={"Remove filter · "+c.value} onClick={()=>applyEventFilter({...lastFilter.current,page:0,cells:lastFilter.current.cells?.filter((_,j)=>j!==i)})}>
+                    <span>{columnLabels[c.column]} {c.exclude?"≠":"="} {c.value || "(empty)"}</span><X size={13}/></button>)}
+                </div>
+              ) : null}
               <div className="event-context-strip">
                 <div className="event-view-stats">
                   {loadingEvents ? (
@@ -2661,7 +2861,17 @@ function App() {
                 </div>
               </div>
 
+              {!loadingEvents && !eventError && !events.length && <div className="empty-events">
+                No events match these filters. <button onClick={()=>applyEventFilter({...emptyFilter,page_size:eventFilter.page_size})}>Clear filters</button>
+              </div>}
               <EventTable
+                sort={lastFilter.current.sort||"time"} ascending={lastFilter.current.ascending??false}
+                search={lastFilter.current.search} position={tablePosition} reorder={setVisibleColumns}
+                onError={setEventError}
+                onSort={column=>applyEventFilter({...lastFilter.current, page:0, sort:column,
+                  ascending:column!==(lastFilter.current.sort||"time") || !(lastFilter.current.ascending??false)})}
+                filter={item=>applyEventFilter({...lastFilter.current,page:0,cells:[
+                  ...(lastFilter.current.cells??[]).filter(c=>c.column!==item.column || c.value!==item.value),item]})}
                 events={events}
                 selectedEvents={selectedEvents}
                 visibleColumns={visibleColumns}
@@ -2672,6 +2882,22 @@ function App() {
               />
 
               <div className="pager">
+                <button title="Export all matching events as CSV" disabled={!eventPage.total||busy||loadingEvents} onClick={()=>void exportTimeline(true)}><Download size={14}/>CSV</button>
+                <button title="Start here in UTC" aria-expanded={jumpOpen} onClick={()=>setJumpOpen(!jumpOpen)}><Clock3 size={14}/>UTC</button>
+                {jumpOpen && <form className="jump-utc" onKeyDown={e=>{if(e.key==="Escape")setJumpOpen(false)}} onSubmit={e=>{
+                  e.preventDefault();
+                  const from_utc=String(new FormData(e.currentTarget).get("from"));
+                  applyEventFilter({...lastFilter.current,from_utc,to_utc:lastFilter.current.to_utc<from_utc?"":lastFilter.current.to_utc,page:0,sort:"time",ascending:true});
+                }}>
+                  <label>From UTC<input type="datetime-local" name="from" autoFocus required step="1" defaultValue={lastFilter.current.from_utc}/></label>
+                  <button type="submit">Go</button><button type="button" aria-label="Cancel" onClick={()=>setJumpOpen(false)}><X size={14}/></button>
+                </form>}
+                <form className="page-input" key={eventPage.page} onSubmit={e=>{
+                  e.preventDefault();
+                  applyEventFilter({...lastFilter.current,page:Number(new FormData(e.currentTarget).get("page"))-1});
+                }}>
+                  <label>Page<input title="Type a page number and press Enter" aria-label="Go to page" name="page" type="number" min={1} max={Math.max(1,Math.ceil(eventPage.total/eventPage.page_size))} required defaultValue={eventPage.page+1}/></label>
+                </form>
                 <label className="page-size-control">
                   Rows
                   <select
@@ -2803,7 +3029,7 @@ function App() {
               <div>
                 <strong>Relationship map</strong>
                 <span>
-                  {relationships ? `${relationships.length.toLocaleString()} relationships loaded` : "Loading relationships…"}
+                  {relationships ? `${relationships.length.toLocaleString()} of ${overview?.relationships?.toLocaleString()??"–"} relationships` : "Loading relationships…"}
                   {overview
                     ? ` · ${overview.entities.toLocaleString()} entities in case`
                     : ""}
@@ -2825,7 +3051,9 @@ function App() {
                 </div>
               ) : (
                 <Suspense fallback={<div className="graph-loading">Building graph…</div>}>
-                  <GraphView relationships={relationships} snapshot={graphState} initial={graphResume.current} />
+                  <GraphView onEvents={(edge,direct)=>related(direct?
+                    {edge,context:edge.source_value+" → "+edge.target_value}:
+                    {search:edge.target_value})} relationships={relationships} snapshot={graphState} initial={graphResume.current} />
                 </Suspense>
               )}
             </section>
@@ -2974,7 +3202,7 @@ function App() {
                     </p>
                   </div>
                   <div>
-                    <button disabled={busy} onClick={exportTimeline}>
+                    <button disabled={busy} onClick={()=>void exportTimeline()}>
                       Export event CSV
                     </button>
                     <button

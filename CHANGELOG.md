@@ -1,3 +1,55 @@
+# VampHunt v0.7.0 — Script Lab terminal and rule review
+
+### ![][terminal] Script Lab
+
+- Added an interactive terminal for **PowerShell, Bash and Zsh**. Each session keeps your current folder, variables and functions between commands.
+- Added familiar paths for disk images and collected folders. In Script Lab, `C:\Windows\Temp` points to the selected Windows evidence. Linux paths such as `/var/log` work the same way. You can change the root folder and Windows drive letter.
+- Added command history and tab completion for commands and paths.
+- Added shell suggestions based on the operating system detected in the evidence.
+
+### ![][eye] Rule matches
+
+- Moved match details into a side panel. The new **Inspect match** button opens the evidence alongside the results, with arrows to move between matches on the page.
+- Added **Reviewed** and **False positive** labels that stay with the case, along with filters for review status, rule source and engine.
+- Added links to supporting events. **Add to finding** puts the match and its linked events in the current draft.
+
+### ![][events] Event explorer
+
+- Added options to sort, move and resize columns, and to jump to a page or UTC time.
+- Added search highlighting and a right-click menu for copying values and filtering them in or out.
+- Improved CSV exports to include every matching event in the selected sort order.
+
+### ![][disk] Image explorer
+
+- Added Back and Forward buttons and a right-click menu to copy a full path or open a folder in **Script Lab**.
+- Added support for selecting and copying a range of bytes in **Hex** view.
+- Added a choice of UTF-8, UTF-16, Western and Arabic encodings for text previews.
+
+### ![][network] Connections
+
+- Added **Focus on this branch** to isolate one item and its direct connections on the map.
+- Linked connections to their supporting events, with a search option for connections without a direct link.
+
+### ![][case] Parser jobs
+
+- Added a progress bar, elapsed time and an estimate of the time left for each batch.
+- Grouped attempts by parser and added event counts and guidance for common errors.
+- Added a single button to retry all failed jobs without rerunning successful ones.
+
+### ![][workspace] Workspace
+
+- Added a collapsible sidebar that keeps the navigation icons visible and clickable.
+- Improved how VampHunt restores a case on the same PC. It now remembers the last tab, filters, selected match, map layout, image location and drafts for scripts and findings.
+
+### ![][fixes] Fixes
+
+- Fixed a bug that made selected text invisible in the Script Lab editor.
+- Fixed the missing hand cursor on **Apply filter** and other buttons.
+
+[eye]: docs/release-icons/eye.svg
+[network]: docs/release-icons/network.svg
+[workspace]: docs/release-icons/workspace.svg
+
 # VampHunt v0.6.0 — Script Lab
 
 You can now run your own scripts against a collected folder or a disk image before importing it. This release also makes Windows event logs easier to search and includes **Vamparser 0.24.0**.

@@ -1,15 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createGraphCanvas, type GraphCanvas } from "./graphCanvas";
-import {
-  Focus,
-  LoaderCircle,
-  Maximize2,
-  RefreshCw,
-  Search,
-  Tags,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { Focus, LoaderCircle, Maximize2, RefreshCw, Search, Tags, ZoomIn, ZoomOut } from "lucide-react";
 import type { LayoutMode } from "./graphLayout.worker";
 
 type Relationship = {
@@ -37,10 +28,16 @@ const colors: Record<string, string> = {
   path: "#78a9ff",
 };
 
-const prettyType = (type: string) =>
-  type ? type.charAt(0).toUpperCase() + type.slice(1) : "Entity";
+const prettyType = (type: string) => (type ? type.charAt(0).toUpperCase() + type.slice(1) : "Entity");
 
+function touches(edge: Relationship, node: NodeDetail) {
+  return (
+    (edge.source_type === node.type && edge.source_value.toLowerCase() === node.label.toLowerCase()) ||
+    (edge.target_type === node.type && edge.target_value.toLowerCase() === node.label.toLowerCase())
+  );
+}
 export type GraphState = {
+  branch?: NodeDetail;
   query: string;
   labels: boolean;
   mode: LayoutMode;
@@ -50,23 +47,22 @@ export function GraphView({
   relationships,
   snapshot,
   initial,
+  onEvents,
 }: {
+  onEvents: (edge: Relationship, direct: boolean) => void;
   relationships: Relationship[];
   snapshot?: React.MutableRefObject<(() => GraphState) | null>;
   initial?: GraphState;
 }) {
   const host = useRef<HTMLCanvasElement>(null);
   const graphRef = useRef<GraphCanvas | null>(null);
+  const [branch, setBranch] = useState(initial?.branch);
   const [selected, setSelected] = useState<NodeDetail | null>(null);
   const [query, setQuery] = useState(initial?.query ?? "");
   const [showRelations, setShowRelations] = useState(initial?.labels ?? false);
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>(
-    initial?.mode ?? "organic",
-  );
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(initial?.mode ?? "organic");
   const pendingCamera = useRef(initial?.camera);
-  const [layoutState, setLayoutState] = useState<"loading" | "ready" | "error">(
-    "loading",
-  );
+  const [layoutState, setLayoutState] = useState<"loading" | "ready" | "error">("loading");
   const arranging = layoutState === "loading";
   useEffect(() => {
     if (!snapshot) return;
@@ -74,12 +70,13 @@ export function GraphView({
       query,
       labels: showRelations,
       mode: layoutMode,
-      camera: graphRef.current?.snapshot(),
+      branch,
+      camera: pendingCamera.current ?? graphRef.current?.snapshot(),
     });
     return () => {
       snapshot.current = null;
     };
-  }, [snapshot, query, showRelations, layoutMode]);
+  }, [snapshot, query, showRelations, layoutMode, branch]);
   useEffect(() => {
     if (layoutState === "ready" && pendingCamera.current) {
       graphRef.current?.restore(pendingCamera.current);
@@ -104,7 +101,8 @@ export function GraphView({
       nodes[id].events += events;
       return id;
     }
-    const edges = relationships.map((edge) => ({
+    const visible = branch ? relationships.filter((edge) => touches(edge, branch)) : relationships;
+    const edges = (visible.length ? visible : relationships).map((edge) => ({
       from: node(edge.source_type, edge.source_value, edge.event_count),
       to: node(edge.target_type, edge.target_value, edge.event_count),
       count: edge.event_count,
@@ -115,17 +113,16 @@ export function GraphView({
       count,
     })).sort((a, b) => b.count - a.count);
     return { nodes, edges, entityCounts };
-  }, [relationships]);
+  }, [relationships, branch]);
+  function narrow(node?: NodeDetail) {
+    pendingCamera.current = undefined;
+    setSelected(null);
+    setBranch(node);
+  }
   const { entityCounts } = graphData;
 
   useEffect(() => {
-    const graph = createGraphCanvas(
-      host.current!,
-      graphData,
-      colors,
-      setSelected,
-      setLayoutState,
-    );
+    const graph = createGraphCanvas(host.current!, graphData, colors, setSelected, setLayoutState);
     graphRef.current = graph;
     return () => {
       graphRef.current = null;
@@ -133,7 +130,7 @@ export function GraphView({
     };
   }, [graphData]);
   useEffect(() => {
-    graphRef.current?.layout(layoutMode);
+    graphRef.current?.layout(layoutMode, false, pendingCamera.current);
   }, [layoutMode, graphData]);
   useEffect(() => {
     graphRef.current?.labels(showRelations);
@@ -143,6 +140,11 @@ export function GraphView({
   return (
     <div className="graph-shell">
       <div className="graph-toolbar">
+        {branch && (
+          <button className="show-graph" title={"Showing " + branch.label} onClick={() => narrow()}>
+            Show all
+          </button>
+        )}
         <div className="graph-search">
           <Search size={14} />
           <input
@@ -184,25 +186,13 @@ export function GraphView({
             <Tags size={14} />
             Labels
           </button>
-          <button
-            type="button"
-            title="Zoom out"
-            onClick={() => graphRef.current?.zoom(0.82)}
-          >
+          <button type="button" title="Zoom out" onClick={() => graphRef.current?.zoom(0.82)}>
             <ZoomOut size={15} />
           </button>
-          <button
-            type="button"
-            title="Zoom in"
-            onClick={() => graphRef.current?.zoom(1.22)}
-          >
+          <button type="button" title="Zoom in" onClick={() => graphRef.current?.zoom(1.22)}>
             <ZoomIn size={15} />
           </button>
-          <button
-            type="button"
-            title="Fit graph"
-            onClick={() => graphRef.current?.fit()}
-          >
+          <button type="button" title="Fit graph" onClick={() => graphRef.current?.fit()}>
             <Maximize2 size={15} />
           </button>
           <button
@@ -216,11 +206,7 @@ export function GraphView({
       </div>
 
       <div className="graph-stage">
-        <canvas
-          ref={host}
-          className="graph-canvas"
-          aria-label="Relationship map"
-        />
+        <canvas ref={host} className="graph-canvas" aria-label="Relationship map" />
         {arranging && (
           <div className="load-status" role="status">
             <LoaderCircle size={14} /> Arranging relationships…
@@ -254,9 +240,7 @@ export function GraphView({
         {selected && (
           <aside className="graph-inspector">
             <div className="graph-inspector-head">
-              <span
-                style={{ background: colors[selected.type] ?? "#8aa0ad" }}
-              />
+              <span style={{ background: colors[selected.type] ?? "#8aa0ad" }} />
               <div>
                 <small>{prettyType(selected.type)}</small>
                 <strong>{selected.label}</strong>
@@ -275,6 +259,42 @@ export function GraphView({
                 <dd>{selected.events.toLocaleString()}</dd>
               </div>
             </dl>
+            <button
+              className="show-graph"
+              onClick={() =>
+                narrow(
+                  branch?.label === selected.label && branch.type === selected.type ? undefined : selected,
+                )
+              }
+            >
+              {branch?.label === selected.label && branch.type === selected.type
+                ? "Show all branches"
+                : "Focus on this branch"}
+            </button>
+            <div className="branch-links">
+              {relationships
+                .filter((edge) => touches(edge, selected))
+                .map((edge, i) => {
+                  const direct = [
+                    "logged_on",
+                    "referenced",
+                    "network_usage",
+                    "profile_references",
+                    "profile_contains",
+                    "saved_rdp_target",
+                  ].includes(edge.relation);
+                  return (
+                    <button key={i} onClick={() => onEvents(edge, direct)}>
+                      <span>
+                        {edge.source_value} → {edge.target_value}
+                      </span>
+                      <small>
+                        {edge.relation.replaceAll("_", " ")} · {direct ? "View events" : "Search events"}
+                      </small>
+                    </button>
+                  );
+                })}
+            </div>
           </aside>
         )}
       </div>

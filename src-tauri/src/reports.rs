@@ -886,24 +886,50 @@ pub fn delete_generated_report(case_path: String, report_path: String) -> Result
 }
 
 pub fn export_timeline_csv(case_path: String) -> Result<String, String> {
-    let (db, reports) = case_database_and_reports(&case_path)?;
+    write_events_csv(case_path, None)
+}
+
+pub fn export_filtered_csv(
+    case_path: String,
+    filter: crate::investigation::EventFilter,
+) -> Result<String, String> {
+    write_events_csv(case_path, Some(filter))
+}
+fn write_events_csv(
+    case_path: String,
+    filter: Option<crate::investigation::EventFilter>,
+) -> Result<String, String> {
+    let (mut connection, reports) = case_database_and_reports(&case_path)?;
+    let db = connection.transaction().map_err(|e| e.to_string())?;
+    let label = if filter.is_some() {
+        "filtered"
+    } else {
+        "timeline"
+    };
+    let (predicate, order, values) = match filter {
+        Some(f) => crate::investigation::event_query(&db, &case_path, f, None)?,
+        None => (
+            String::new(),
+            "vh_ticks(timestamp_utc) IS NULL,vh_ticks(timestamp_utc),id".to_owned(),
+            vec![],
+        ),
+    };
     let output = reports.join(format!(
-        "timeline-{}.csv",
-        Utc::now().format("%Y%m%d-%H%M%S")
+        "{label}-{}.csv",
+        Utc::now().format("%Y%m%d-%H%M%S-%6f")
     ));
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&output)
-        .map_err(|error| format!("Could not create the timeline export: {error}"))?;
-    let mut writer = BufWriter::new(file);
+    let file = tempfile::NamedTempFile::new_in(&reports)
+        .map_err(|e| format!("Could not create the timeline export: {e}"))?;
+    let mut writer = BufWriter::new(file.as_file());
     writer
         .write_all(b"\xef\xbb\xbftimestamp_utc,artifact_type,event_type,host,user,path,process,summary,parser,source_database,source_table,source_row_id\r\n")
         .map_err(|error| error.to_string())?;
     let mut statement = db
-        .prepare("SELECT coalesce(timestamp_utc,''),artifact_type,event_type,coalesce(host,''),coalesce(user,''),coalesce(path,''),coalesce(process,''),summary,parser,source_database,source_table,source_row_id FROM events ORDER BY vh_ticks(timestamp_utc) IS NULL,vh_ticks(timestamp_utc),id")
+        .prepare(&format!("SELECT coalesce(timestamp_utc,''),artifact_type,event_type,coalesce(host,''),coalesce(user,''),coalesce(path,''),coalesce(process,''),summary,parser,source_database,source_table,source_row_id FROM events{predicate} ORDER BY {order}"))
         .map_err(|error| error.to_string())?;
-    let mut rows = statement.query([]).map_err(|error| error.to_string())?;
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
+        .map_err(|error| error.to_string())?;
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
         let fields = (0..12)
             .map(|index| {
@@ -923,6 +949,8 @@ pub fn export_timeline_csv(case_path: String) -> Result<String, String> {
             .map_err(|error| error.to_string())?;
     }
     writer.flush().map_err(|error| error.to_string())?;
+    drop(writer);
+    file.persist_noclobber(&output).map_err(|e| e.to_string())?;
     Ok(crate::paths::display(&output))
 }
 
@@ -1467,6 +1495,17 @@ mod tests {
             .iter()
             .any(|item| item.path == csv && item.kind == "Timeline CSV"));
 
+        let filter = serde_json::from_value(serde_json::json!({
+            "search":"", "artifact_type":[], "event_type":[], "host":[], "user":[],
+            "from_utc":"", "to_utc":"", "page":999, "page_size":1,
+            "cells":[{"column":"summary","value":"=Remote logon","exclude":false}]
+        }))
+        .unwrap();
+        let subset = export_filtered_csv(root.display().to_string(), filter).unwrap();
+        let contents = fs::read_to_string(&subset).unwrap();
+        assert_eq!(contents.lines().count(), 2);
+        assert!(contents.contains("2026-09-02T13:00:00.123400+03:00"));
+        delete_generated_report(root.display().to_string(), subset).unwrap();
         let outside = root.join("outside.html");
         fs::write(&outside, "not a managed report").unwrap();
         let error =

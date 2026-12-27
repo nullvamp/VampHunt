@@ -1,4 +1,7 @@
 {
+  "get-process": "Use Get-VHEvent to review recorded launches.",
+  "get-service": "Use Read-VHHive to inspect offline service configuration.",
+  "ps": "Use case events to review recorded process activity.",
   "get-winevent": "Use Read-VHEvtx with a log path or Get-VHEvent for parsed case events.",
   "get-eventlog": "Use Read-VHEvtx with a log path or Get-VHEvent for parsed case events.",
   "get-wmiobject": "Use Get-VHEvent to inspect the recorded activity in this case.",

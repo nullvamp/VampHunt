@@ -24,6 +24,18 @@ pub struct TimelineEvent {
     source_table: String,
     source_row_id: String,
 }
+#[derive(Deserialize)]
+struct CellFilter {
+    column: String,
+    value: String,
+    exclude: bool,
+}
+#[derive(Deserialize)]
+struct EdgeFilter {
+    relation: String,
+    source_value: String,
+    target_value: String,
+}
 #[derive(Deserialize, Default)]
 pub struct EventFilter {
     search: String,
@@ -35,6 +47,14 @@ pub struct EventFilter {
     to_utc: String,
     page: usize,
     page_size: usize,
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    ascending: bool,
+    #[serde(default)]
+    cells: Vec<CellFilter>,
+    lead: Option<i64>,
+    edge: Option<EdgeFilter>,
 }
 #[derive(Serialize)]
 pub struct EventPage {
@@ -256,24 +276,29 @@ pub fn timeline_events(
     result
 }
 
-pub fn explore_events(
-    case_path: String,
+fn event_column(name: &str, clock: &'static str) -> Result<&'static str, String> {
+    Ok(match name {
+        "time" => clock,
+        "type" => "event_type",
+        "host" => "host",
+        "user" => "user",
+        "process" => "process",
+        "path" => "path",
+        "summary" => "summary",
+        "source" => "source_table",
+        _ => return Err("Unknown event column.".into()),
+    })
+}
+pub(crate) fn event_query(
+    db: &Connection,
+    case_path: &str,
     filter: EventFilter,
-    cancelled: Arc<AtomicBool>,
-) -> Result<EventPage, String> {
-    let mut connection = database(&case_path)?;
-    let stop = cancelled.clone();
-    connection.progress_handler(10_000, Some(move || stop.load(Ordering::Relaxed)));
-    // A parser may commit while this page is loading. Keep count and rows on
-    // the same snapshot and release the read transaction when the page returns.
-    let db = connection.transaction().map_err(|e| e.to_string())?;
-    let page_size = filter.page_size.clamp(25, 500);
-    let page = filter.page;
+    cancelled: Option<&Arc<AtomicBool>>,
+) -> Result<(String, String, Vec<String>), String> {
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<String>::new();
     if !filter.search.trim().is_empty() {
-        let extra =
-            crate::event_search::clause(&db, &case_path, filter.search.trim(), Some(&cancelled))?;
+        let extra = crate::event_search::clause(db, case_path, filter.search.trim(), cancelled)?;
         clauses.push(format!("(summary LIKE ? OR coalesce(host,'') LIKE ? OR coalesce(user,'') LIKE ? OR coalesce(path,'') LIKE ? OR coalesce(process,'') LIKE ? OR event_type LIKE ? OR artifact_type LIKE ? {extra})"));
         let value = format!("%{}%", filter.search.trim());
         values.extend(std::iter::repeat_n(value, 7));
@@ -294,7 +319,7 @@ pub fn explore_events(
             values.extend(selected);
         }
     }
-    let clock = crate::event_time::column(&db);
+    let clock = crate::event_time::column(db);
     if !filter.from_utc.trim().is_empty() {
         clauses.push(format!("{clock} >= CAST(? AS INTEGER)"));
         values.push(crate::event_time::bound(&filter.from_utc, false)?.to_string());
@@ -303,11 +328,68 @@ pub fn explore_events(
         clauses.push(format!("{clock} <= CAST(? AS INTEGER)"));
         values.push(crate::event_time::bound(&filter.to_utc, true)?.to_string());
     }
+    if filter.cells.len() > 32 {
+        return Err("Use up to 32 exact filters.".into());
+    }
+    for cell in filter.cells {
+        let column = event_column(&cell.column, "timestamp_utc")?;
+        // Preserve missing values when excluding a particular value.
+        let operator = if cell.exclude { "IS NOT" } else { "IS" };
+        clauses.push(format!("{column} {operator} ?"));
+        values.push(cell.value);
+    }
+    if let Some(id) = filter.lead {
+        clauses.push("id IN (SELECT event_id FROM detection_lead_events WHERE lead_id=?)".into());
+        values.push(id.to_string());
+    }
+    if let Some(edge) = filter.edge {
+        // Mirror the normalization predicates. Raw parser aggregates do not
+        // imply a one-to-one link to a normalized event.
+        clauses.push(match edge.relation.as_str() {
+            "logged_on" => "event_type IN ('remote_logon','logon_success') AND lower(user)=lower(?) AND lower(host)=lower(?)",
+            "referenced" => "lower(process)=lower(?) AND lower(path)=lower(?)",
+            "network_usage" => "event_type='srum_network' AND user=? AND coalesce(path,process)=?",
+            "saved_rdp_target" => "artifact_type IN ('rdp_history','rdp_server') AND user=? AND host=?",
+            "profile_references" => "source_table='registry_history' AND user=? AND path=?",
+            "profile_contains" => "source_table IN ('powershell_history','browser_visits','browser_items') AND user=? AND path=?",
+            _ => return Err("This connection has no direct event mapping.".into())
+        }.into());
+        values.extend([edge.source_value, edge.target_value]);
+    }
     let where_sql = if clauses.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    let sort = if filter.sort.is_empty() {
+        "time"
+    } else {
+        &filter.sort
+    };
+    let key = event_column(sort, clock)?;
+    let direction = if filter.ascending { "ASC" } else { "DESC" };
+    let order = if sort == "time" {
+        format!("{key} {direction} NULLS LAST,id {direction}")
+    } else {
+        format!("{key} COLLATE NOCASE {direction} NULLS LAST,id {direction}")
+    };
+    Ok((where_sql, order, values))
+}
+
+pub fn explore_events(
+    case_path: String,
+    filter: EventFilter,
+    cancelled: Arc<AtomicBool>,
+) -> Result<EventPage, String> {
+    let mut connection = database(&case_path)?;
+    let stop = cancelled.clone();
+    connection.progress_handler(10_000, Some(move || stop.load(Ordering::Relaxed)));
+    // A parser may commit while this page is loading. Keep count and rows on
+    // the same snapshot and release the read transaction when the page returns.
+    let db = connection.transaction().map_err(|e| e.to_string())?;
+    let page_size = filter.page_size.clamp(25, 500);
+    let page = filter.page;
+    let (where_sql, order, values) = event_query(&db, &case_path, filter, Some(&cancelled))?;
     let total: i64 = db
         .query_row(
             &format!("SELECT count(*) FROM events{where_sql}"),
@@ -315,6 +397,7 @@ pub fn explore_events(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
+    let page = page.min((total as usize).saturating_sub(1) / page_size);
     let offset = page.saturating_mul(page_size);
     if offset >= total as usize {
         return Ok(EventPage {
@@ -326,7 +409,7 @@ pub fn explore_events(
     }
     // DESC already puts NULL dates last. The extra IS NULL sort key forced a
     // full scan and temporary sort instead of a reverse idx_events_ticks walk.
-    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY {clock} DESC,id DESC LIMIT ? OFFSET ?");
+    let sql=format!("SELECT id,timestamp_utc,artifact_type,event_type,host,user,path,process,summary,source_database,source_table,source_row_id FROM events{where_sql} ORDER BY {order} LIMIT ? OFFSET ?");
     let mut query_values = values;
     query_values.push(page_size.to_string());
     query_values.push(offset.to_string());
@@ -662,6 +745,54 @@ mod tests {
                 Arc::new(AtomicBool::new(stop)),
             )
         };
+        let sorted = explore_events(
+            root.display().to_string(),
+            EventFilter {
+                sort: "source".into(),
+                ascending: true,
+                cells: vec![CellFilter {
+                    column: "host".into(),
+                    value: "alpha".into(),
+                    exclude: true,
+                }],
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(sorted.total, 4991);
+        assert_eq!(sorted.rows[0].id, 10);
+        assert!(event_column("id DESC", "clock").is_err());
+        db.execute_batch("CREATE TABLE detection_lead_events(lead_id INTEGER,event_id INTEGER); INSERT INTO detection_lead_events VALUES(10,45),(10,70)").unwrap();
+        let hits = explore_events(
+            root.display().to_string(),
+            EventFilter {
+                lead: Some(10),
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(hits.total, 2);
+        db.execute_batch("UPDATE events SET event_type='logon_success',user='IR Team' WHERE id=2;")
+            .unwrap();
+        let branch = explore_events(
+            root.display().to_string(),
+            EventFilter {
+                edge: Some(EdgeFilter {
+                    relation: "logged_on".into(),
+                    source_value: "ir team".into(),
+                    target_value: "ALPHA".into(),
+                }),
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(branch.total, 1);
+        assert_eq!(branch.rows[0].id, 2);
+        db.execute_batch("UPDATE events SET event_type='login',user=NULL WHERE id=2;")
+            .unwrap();
         let first = read(0, "", vec![], false).unwrap();
         assert_eq!(first.total, 5000);
         assert_eq!(first.rows[0].id, 50);

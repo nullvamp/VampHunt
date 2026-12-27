@@ -47,6 +47,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(disk_image::browser::Sessions::default())
         .manage(lab::Running::default())
+        .manage(lab::Console::default())
         .manage(background::EventSearch::default())
         .manage(background::LeadSearch::default())
         .invoke_handler(tauri::generate_handler![
@@ -63,6 +64,8 @@ pub fn run() {
             evidence::import_evidence,
             lab::runtime::lab_runtime,
             lab::run_lab,
+            lab::lab_layout,
+            lab::close_terminal,
             lab::stop_lab,
             lab::history::lab_history,
             lab::history::lab_open,
@@ -108,6 +111,9 @@ pub fn run() {
             background::update_finding_status,
             background::generate_html_report,
             background::export_timeline_csv,
+            background::export_filtered_csv,
+            background::review_lead,
+            background::linked_events,
             background::list_generated_reports,
             reports::open_generated_report,
             reports::reveal_generated_report,

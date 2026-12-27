@@ -1,4 +1,4 @@
-//! Bounded, read-only views of saved matches. Never fetch raw evidence for a list.
+//! Bounded match queries and per-lead review decisions. List views never load raw evidence.
 use rusqlite::{functions::FunctionFlags, params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +18,12 @@ pub struct Filter {
     pub search: String,
     pub severity: String,
     pub page: usize,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub review: String,
 }
 
 #[derive(Serialize, Default)]
@@ -37,6 +43,7 @@ struct Match {
     target: String,
     source: String,
     supporting_events: usize,
+    review: String,
     kev: Vec<String>,
 }
 
@@ -47,6 +54,8 @@ pub struct Page {
     page: usize,
     page_size: usize,
     rows: Vec<Match>,
+    engines: Vec<String>,
+    sources: Vec<String>,
 }
 
 impl Page {
@@ -154,10 +163,49 @@ pub fn detection_page(
             page: 0,
             page_size: PAGE_SIZE,
             rows: vec![],
+            engines: vec![],
+            sources: vec![],
         });
     };
     db.progress_handler(5_000, Some(move || cancelled.load(Ordering::Relaxed)));
     read_page(&mut db, filter).map_err(|e| e.to_string())
+}
+
+pub fn linked_events(case_path: String, lead_id: i64) -> Result<Vec<i64>, String> {
+    let db = open(&case_path)?.ok_or("No matches available.")?;
+    let mut stmt=db.prepare("SELECT event_id FROM detection_lead_events JOIN events ON events.id=event_id WHERE lead_id=?1 ORDER BY event_id LIMIT 2001").map_err(|e|e.to_string())?;
+    let rows = stmt
+        .query_map([lead_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    if rows.len() > 2000 {
+        return Err("Open the linked events and select the ones that support the finding.".into());
+    }
+    Ok(rows)
+}
+
+pub fn review_lead(case_path: String, lead_id: i64, status: String) -> Result<(), String> {
+    if !matches!(
+        status.as_str(),
+        "Unreviewed" | "Reviewed" | "False positive"
+    ) {
+        return Err("Choose a review status.".into());
+    }
+    let mut db = crate::findings::db(&case_path)?;
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS lead_reviews(
+        lead_id INTEGER PRIMARY KEY REFERENCES detection_leads(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,updated_utc TEXT NOT NULL);",
+    )
+    .map_err(|e| e.to_string())?;
+    let n=tx.execute("INSERT OR REPLACE INTO lead_reviews(lead_id,status,updated_utc) SELECT id,?2,?3 FROM detection_leads WHERE id=?1",
+        params![lead_id,status,chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+    if n == 0 {
+        return Err("The saved match is no longer available.".into());
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn read_page(connection: &mut Connection, filter: Filter) -> rusqlite::Result<Page> {
@@ -169,36 +217,58 @@ fn read_page(connection: &mut Connection, filter: Filter) -> rusqlite::Result<Pa
     } else {
         filter.severity.as_str()
     };
-    let mut predicate = "(?1='' OR severity=?1 COLLATE NOCASE)".to_owned();
-    let needle = filter.search.trim().to_lowercase();
-    let total = if needle.is_empty() {
-        if severity.is_empty() {
-            counts.total
-        } else {
-            counts
-                .levels
-                .iter()
-                .filter(|(s, _)| s.eq_ignore_ascii_case(severity))
-                .map(|(_, n)| n)
-                .sum()
-        }
+    let review = if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lead_reviews')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        "coalesce((SELECT status FROM lead_reviews WHERE lead_id=detection_leads.id),'Unreviewed')"
     } else {
-        // SQLite lower() only folds ASCII. Keep the original literal, Unicode-aware substring search.
+        "'Unreviewed'"
+    };
+    let mut engines = std::collections::BTreeSet::new();
+    let mut sources = std::collections::BTreeSet::new();
+    {
+        let mut q = db.prepare("SELECT DISTINCT engine,source FROM detection_leads")?;
+        let mut items = q.query([])?;
+        while let Some(r) = items.next()? {
+            engines.insert(r.get::<_, String>(0)?);
+            let source: String = r.get(1)?;
+            sources.extend(
+                source
+                    .split(" | ")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let mut predicate = format!(
+        "(?1='' OR severity=?1 COLLATE NOCASE) AND (?2='' OR engine=?2)
+        AND (?3='' OR instr(' | '||source||' | ',' | '||?3||' | ')>0) AND (?4='' OR {review}=?4)"
+    );
+    let needle = filter.search.trim().to_lowercase();
+    let unfiltered = needle.is_empty()
+        && filter.engine.is_empty()
+        && filter.source.is_empty()
+        && filter.review.is_empty()
+        && severity.is_empty();
+    if !needle.is_empty() {
         db.create_scalar_function(
             "lead_contains",
             1,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            move |ctx| {
-                let value = ctx.get::<String>(0)?;
-                Ok(value.to_lowercase().contains(&needle))
-            },
+            move |ctx| Ok(ctx.get::<String>(0)?.to_lowercase().contains(&needle)),
         )?;
         predicate.push_str(
             " AND lead_contains(title||' '||target||' '||engine||' '||rule_id||' '||source)",
         );
+    }
+    let total = if unfiltered {
+        counts.total
+    } else {
         db.query_row(
             &format!("SELECT count(*) FROM detection_leads WHERE {predicate}"),
-            [severity],
+            params![severity, filter.engine, filter.source, filter.review],
             |r| r.get(0),
         )?
     };
@@ -209,6 +279,8 @@ fn read_page(connection: &mut Connection, filter: Filter) -> rusqlite::Result<Pa
         page,
         page_size: PAGE_SIZE,
         rows: vec![],
+        engines: engines.into_iter().collect(),
+        sources: sources.into_iter().collect(),
     };
     if total == 0 {
         return Ok(result);
@@ -218,30 +290,41 @@ fn read_page(connection: &mut Connection, filter: Filter) -> rusqlite::Result<Pa
     let order = "CASE severity WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 1 ELSE 0 END DESC,created_utc DESC,id DESC";
     let sql = format!(
         "SELECT id,engine,rule_id,title,severity,target,source,
-             (SELECT count(*) FROM detection_lead_events WHERE lead_id=detection_leads.id)
+             (SELECT count(*) FROM detection_lead_events WHERE lead_id=detection_leads.id),{review}
          FROM detection_leads WHERE id IN (
-             SELECT id FROM detection_leads WHERE {predicate} ORDER BY {order} LIMIT ?2 OFFSET ?3
+             SELECT id FROM detection_leads WHERE {predicate} ORDER BY {order} LIMIT ?5 OFFSET ?6
          ) ORDER BY {order}"
     );
     let mut stmt = db.prepare(&sql)?;
     result.rows = stmt
-        .query_map(params![severity, PAGE_SIZE, page * PAGE_SIZE], |r| {
-            let stored_id: String = r.get(2)?;
-            let rule_id = crate::detections::folders::display_id(&stored_id);
-            let source: String = r.get(6)?;
-            Ok(Match {
-                id: r.get(0)?,
-                from_folder: rule_id != stored_id || source.contains(" | "),
-                engine: r.get(1)?,
-                rule_id: rule_id.to_owned(),
-                title: r.get(3)?,
-                severity: r.get(4)?,
-                target: r.get(5)?,
-                source,
-                supporting_events: r.get(7)?,
-                kev: Vec::new(),
-            })
-        })?
+        .query_map(
+            params![
+                severity,
+                filter.engine,
+                filter.source,
+                filter.review,
+                PAGE_SIZE,
+                page * PAGE_SIZE
+            ],
+            |r| {
+                let stored_id: String = r.get(2)?;
+                let rule_id = crate::detections::folders::display_id(&stored_id);
+                let source: String = r.get(6)?;
+                Ok(Match {
+                    id: r.get(0)?,
+                    from_folder: rule_id != stored_id || source.contains(" | "),
+                    engine: r.get(1)?,
+                    rule_id: rule_id.to_owned(),
+                    title: r.get(3)?,
+                    severity: r.get(4)?,
+                    target: r.get(5)?,
+                    source,
+                    supporting_events: r.get(7)?,
+                    review: r.get(8)?,
+                    kev: Vec::new(),
+                })
+            },
+        )?
         .collect::<rusqlite::Result<_>>()?;
     Ok(result)
 }
@@ -268,6 +351,7 @@ mod tests {
                     page,
                     search: search.into(),
                     severity: severity.into(),
+                    ..Default::default()
                 },
                 Arc::new(AtomicBool::new(false)),
             )
@@ -290,6 +374,23 @@ mod tests {
         )
         .unwrap();
         drop(db);
+        review_lead(path.clone(), 10, "False positive".into()).unwrap();
+        let reviewed = detection_page(
+            path.clone(),
+            Filter {
+                source: "Rule set".into(),
+                engine: "Test".into(),
+                review: "False positive".into(),
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(linked_events(path.clone(), 10).unwrap(), vec![77]);
+        assert_eq!(reviewed.total, 1);
+        assert_eq!(reviewed.rows[0].id, 10);
+        assert_eq!(reviewed.rows[0].review, "False positive");
+        assert!(review_lead(path.clone(), 10, "bad".into()).is_err());
         let first = page("All", "", 0);
         assert_eq!((first.total, first.rows.len()), (2001, PAGE_SIZE));
         assert_eq!(first.counts.levels["High"], 1001);

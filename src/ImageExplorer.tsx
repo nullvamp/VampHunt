@@ -38,7 +38,15 @@ type Volume = {
   offset: number;
   issue?: string;
 };
-type Disk = { format: string; layout: string; size: number; volumes: Volume[] };
+export type FolderTarget = {
+  source: string;
+  selection: string;
+  volume: number;
+  folder: string;
+  parts: string[];
+  token: string;
+};
+type Disk = { selection: string; format: string; layout: string; size: number; volumes: Volume[] };
 type Entry = {
   name: string;
   streams?: { id: number; name: string; size: number }[];
@@ -62,7 +70,33 @@ const leaf = (s: string) => s.split(/[\\/]/).pop();
 const hex = (n: number, width = 2) => n.toString(16).toUpperCase().padStart(width, "0");
 const stamp = (value?: string) => (value ? <UtcTime value={value} /> : "—");
 
+function detectEncoding(raw: string) {
+  if (raw.startsWith("\xff\xfe")) return "utf-16le";
+  if (raw.startsWith("\xfe\xff")) return "utf-16be";
+  let odd = 0,
+    even = 0;
+  const size = Math.min(1024, raw.length);
+  for (let i = 0; i < size; i++)
+    if (!raw.charCodeAt(i)) {
+      if (i % 2) odd++;
+      else even++;
+    }
+  if (size >= 8 && odd > size * 0.28 && even < size * 0.05) return "utf-16le";
+  if (size >= 8 && even > size * 0.28 && odd < size * 0.05) return "utf-16be";
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(raw, (c) => c.charCodeAt(0)),
+      { stream: true },
+    );
+    return "utf-8";
+  } catch {
+    return "windows-1252";
+  }
+}
 function DataView({ chunk, mode, encoding }: { chunk: Chunk; mode: "hex" | "text"; encoding: string }) {
+  const [range, setRange] = useState<[number, number]>();
+  const [message, setMessage] = useState("");
+  const [lo, hi] = range ? [Math.min(...range), Math.max(...range)] : [-1, -1];
   const [columns, setColumns] = useState(() => (window.innerWidth < 1260 ? 8 : 16));
   useEffect(() => {
     const update = () => setColumns(window.innerWidth < 1260 ? 8 : 16);
@@ -85,16 +119,58 @@ function DataView({ chunk, mode, encoding }: { chunk: Chunk; mode: "hex" | "text
       <div key={pos}>
         <span>{hex(pos + chunk.offset, 8)}</span>
         {"  "}
-        {part
-          .map((n) => hex(n))
-          .join(" ")
-          .padEnd(columns * 3 - 1)}
-        {"  "}
+        {part.map((n, i) => (
+          <b
+            key={i}
+            data-byte={pos + i}
+            className={pos + i >= lo && pos + i <= hi ? "chosen" : undefined}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              setMessage("");
+              setRange([e.shiftKey && range ? range[0] : pos + i, pos + i]);
+            }}
+            onMouseEnter={(e) => {
+              if (e.buttons === 1 && range) setRange([range[0], pos + i]);
+            }}
+          >
+            {hex(n)}{" "}
+          </b>
+        ))}
+        {" ".repeat(1 + (columns - part.length) * 3)}
         <em>{part.map((n) => (n >= 32 && n <= 126 ? String.fromCharCode(n) : "·")).join("")}</em>
       </div>,
     );
   }
-  return <div className="ix-hex">{lines}</div>;
+  return (
+    <div className="ix-hex">
+      <div className="byte-range">
+        {range ? (
+          <>
+            <span>
+              0x{hex(chunk.offset + lo, 8)} – 0x{hex(chunk.offset + hi, 8)} · {hi - lo + 1} bytes
+            </span>
+            <button
+              onClick={() =>
+                navigator.clipboard
+                  .writeText(Array.from(bytes.slice(lo, hi + 1), (n) => hex(n)).join(" "))
+                  .then(
+                    () => setMessage("Copied"),
+                    () => setMessage("Copy failed"),
+                  )
+              }
+            >
+              {message || "Copy hex"}
+            </button>
+            <button onClick={() => setRange(undefined)}>Clear</button>
+          </>
+        ) : (
+          "Drag across bytes or Shift-click to select a range"
+        )}
+      </div>
+      {lines}
+    </div>
+  );
 }
 
 function PreviewBox(props: Omit<Parameters<typeof Preview>[0], "stream" | "onStream">) {
@@ -151,14 +227,13 @@ function Preview({
         setData(chunk);
         if (offset === 0) {
           const raw = atob(chunk.data);
-          setEncoding(
-            raw.startsWith("\xff\xfe") ? "utf-16le" : raw.startsWith("\xfe\xff") ? "utf-16be" : "utf-8",
-          );
+          setEncoding(detectEncoding(raw));
         }
         setMode(
           (m) =>
             m ??
-            (/^(?:\xff\xfe|\xfe\xff)/.test(atob(chunk.data)) || !/[\x00-\x08\x0e-\x1f]/.test(atob(chunk.data))
+            (detectEncoding(atob(chunk.data)).startsWith("utf-16") ||
+            !/[\x00-\x08\x0e-\x1f]/.test(atob(chunk.data))
               ? "text"
               : "hex"),
         );
@@ -240,6 +315,15 @@ function Preview({
             {hashing ? "Hashing file…" : "Calculate SHA-256"}
           </button>
         )}
+        {canRead && mode === "text" && !picture && (
+          <select aria-label="Text encoding" value={encoding} onChange={(e) => setEncoding(e.target.value)}>
+            <option value="utf-8">UTF-8</option>
+            <option value="utf-16le">UTF-16 LE</option>
+            <option value="utf-16be">UTF-16 BE</option>
+            <option value="windows-1252">Western</option>
+            <option value="windows-1256">Arabic</option>
+          </select>
+        )}
         {canRead && (
           <div className="ix-segment">
             {renderable && (
@@ -302,7 +386,11 @@ function Preview({
                   ))}
                 </div>
               )}
-              {saved && <Feedback compact tone={saved.tone}>{saved.text}</Feedback>}
+              {saved && (
+                <Feedback compact tone={saved.tone}>
+                  {saved.text}
+                </Feedback>
+              )}
               {entry.deleted && (
                 <p className="ix-deleted">{data ? "Deleted entry · recovery candidate" : "Deleted entry"}</p>
               )}
@@ -324,8 +412,13 @@ function Preview({
                     onClick={() =>
                       void navigator.clipboard
                         .writeText(hash)
-                        .then(() => { setCopied(true); setSaved(undefined); })
-                        .catch(() => setSaved({ tone: "warning", text: "Select the hash to copy it manually." }))
+                        .then(() => {
+                          setCopied(true);
+                          setSaved(undefined);
+                        })
+                        .catch(() =>
+                          setSaved({ tone: "warning", text: "Select the hash to copy it manually." }),
+                        )
                     }
                   >
                     {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? "Copied" : "Copy SHA-256"}
@@ -370,7 +463,9 @@ function Preview({
             ) : data ? (
               <DataView mode={mode ?? "hex"} chunk={data} encoding={encoding} />
             ) : (
-              <Feedback compact tone="progress">Reading file…</Feedback>
+              <Feedback compact tone="progress">
+                Reading file…
+              </Feedback>
             )}
           </div>
           {!picture && canRead && total > 0 && (
@@ -590,8 +685,15 @@ function ImageTools({
         total += page.hits.length;
         setResults((h) => [...h, ...page.hits]);
         setStatus({
-          tone: !page.done ? "progress" : page.skipped || page.limited ? "warning" : total ? "success" : "info",
-          text: (page.limited ? "First 250 results" : num(total) + " found") +
+          tone: !page.done
+            ? "progress"
+            : page.skipped || page.limited
+              ? "warning"
+              : total
+                ? "success"
+                : "info",
+          text:
+            (page.limited ? "First 250 results" : num(total) + " found") +
             " · " +
             num(page.checked) +
             " entries checked" +
@@ -682,7 +784,11 @@ function ImageTools({
                   {busy ? "Stop" : "Find"}
                 </button>
               </form>
-              {status && <Feedback compact tone={status.tone}>{status.text}</Feedback>}
+              {status && (
+                <Feedback compact tone={status.tone}>
+                  {status.text}
+                </Feedback>
+              )}
             </>
           ) : !marks.length ? (
             <p>Open a file and click the bookmark icon to save its location on this device.</p>
@@ -722,13 +828,25 @@ function ImageTools({
   );
 }
 
+type Place = {
+  id: number;
+  folders: Entry[];
+  query: string;
+  page: number;
+  deleted: boolean;
+  selected?: Entry | null;
+};
 function Files({
+  openLab,
+  labBusy,
   disk,
   session,
   formatSize,
   source,
   caseKey,
 }: {
+  openLab: (target: FolderTarget) => void;
+  labBusy: boolean;
   disk: Disk;
   session: string;
   formatSize: Size;
@@ -758,20 +876,92 @@ function Files({
       setNotice("Could not save bookmarks on this device.");
     }
   }
-  const [id, setId] = useState(
-    Math.max(
-      0,
-      disk.volumes.findIndex((v) => !v.issue),
-    ),
-  );
+  const locationKey = "vamphunt:image-location:" + caseKey;
+  const [initial] = useState<Place>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(locationKey) || "null");
+      const place = saved?.place as Place;
+      if (
+        disk.selection &&
+        saved?.selection === disk.selection &&
+        saved?.source === source &&
+        disk.volumes[place.id] &&
+        Array.isArray(place.folders)
+      )
+        return place;
+    } catch {}
+    return {
+      id: Math.max(
+        0,
+        disk.volumes.findIndex((v) => !v.issue),
+      ),
+      folders: [],
+      page: 0,
+      query: "",
+      deleted: false,
+    };
+  });
+  const [id, setId] = useState(initial.id);
   const volume = disk.volumes[id];
-  const [folders, setFolders] = useState<Entry[]>([]);
-  const [page, setPage] = useState(0);
-  const [query, setQuery] = useState("");
-  const [deleted, setDeleted] = useState(false);
+  const [folders, setFolders] = useState(initial.folders);
+  const [page, setPage] = useState(initial.page);
+  const [query, setQuery] = useState(initial.query);
+  const [deleted, setDeleted] = useState(initial.deleted);
   const [list, setList] = useState<Listing>();
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState<Entry | null | undefined>(volume?.issue ? null : undefined);
+  const [selected, setSelected] = useState<Entry | null | undefined>(
+    volume?.issue || initial.selected === null ? null : undefined,
+  );
+  const pending = useRef(initial.selected);
+  const back = useRef<Place[]>([]),
+    forward = useRef<Place[]>([]);
+  const [menu, setMenu] = useState<{ x: number; y: number; entry?: Entry }>();
+  const place = (): Place => ({ id, folders, page, query, deleted, selected });
+  useEffect(() => {
+    if (!list && !volume?.issue) return;
+    try {
+      localStorage.setItem(
+        locationKey,
+        JSON.stringify({ selection: disk.selection, source, place: place() }),
+      );
+    } catch {}
+  }, [list, selected, volume, locationKey, disk.selection, source]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(undefined);
+    const outside = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement).closest(".image-menu")) close();
+    };
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", close);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [menu]);
+  function context(e: React.MouseEvent, entry?: Entry) {
+    e.preventDefault();
+    setMenu({
+      entry,
+      x: Math.min(e.clientX, window.innerWidth - 238),
+      y: Math.min(e.clientY, window.innerHeight - 97),
+    });
+  }
+  function travel(previous: Place[], next: Place[]) {
+    const p = previous.pop();
+    if (!p) return;
+    next.push(place());
+    reset();
+    pending.current = p.selected;
+    setId(p.id);
+    setFolders(p.folders);
+    setQuery(p.query);
+    setPage(p.page);
+    setDeleted(p.deleted);
+    if (p.selected === null) setSelected(null);
+  }
   const table = useRef<HTMLDivElement>(null);
   const trail = folders.map((f) => f.index);
   useEffect(() => {
@@ -782,6 +972,15 @@ function Files({
         request<Listing>(session, { action: "list", volume: id, trail, query, deleted_only: deleted, page })
           .then((value) => {
             if (current) {
+              const wanted = pending.current;
+              if (wanted) {
+                setSelected(
+                  value.rows.find(
+                    (f) => f.index === wanted.index && f.record === wanted.record && f.name === wanted.name,
+                  ),
+                );
+                pending.current = undefined;
+              }
               setList(value);
               if (table.current) table.current.scrollTop = 0;
             }
@@ -798,11 +997,14 @@ function Files({
     };
   }, [session, id, folders, query, deleted, page, volume]);
   function reset() {
+    pending.current = undefined;
     setSelected(undefined);
     setList(undefined);
     setError("");
   }
   function navigate(to: Entry[], next = id) {
+    back.current = [...back.current.slice(-49), place()];
+    forward.current = [];
     reset();
     setQuery("");
     setPage(0);
@@ -884,7 +1086,9 @@ function Files({
         />
       </div>
       {notice && (
-        <Feedback tone="error" onDismiss={() => setNotice("")}>{notice}</Feedback>
+        <Feedback tone="error" onDismiss={() => setNotice("")}>
+          {notice}
+        </Feedback>
       )}
       <div className={"ix-content" + (preview ? " has-preview" : "")}>
         <div className="ix-volumes">
@@ -915,7 +1119,63 @@ function Files({
           </div>
         </div>
         <div className="ix-directory">
+          {menu && (
+            <div className="image-menu" style={{ left: menu.x, top: menu.y }}>
+              <button
+                onClick={() => {
+                  const path = [
+                    volume.folder,
+                    ...folders.map((f) => f.name),
+                    ...(menu.entry ? [menu.entry.name] : []),
+                  ].join("/");
+                  void navigator.clipboard.writeText(path).catch(() => setNotice("Could not copy the path."));
+                  setMenu(undefined);
+                }}
+              >
+                Copy full image path
+              </button>
+              <button
+                disabled={
+                  labBusy ||
+                  folders.some((f) => f.deleted) ||
+                  !!(menu.entry?.kind === "folder" && menu.entry.deleted) ||
+                  !!volume.issue
+                }
+                onClick={() => {
+                  const parts = folders.map((f) => f.name);
+                  if (menu.entry?.kind === "folder") parts.push(menu.entry.name);
+                  setMenu(undefined);
+                  openLab({
+                    source,
+                    selection: disk.selection,
+                    volume: id,
+                    folder: volume.folder,
+                    parts,
+                    token: crypto.randomUUID(),
+                  });
+                }}
+              >
+                Open folder in Script Lab
+              </button>
+            </div>
+          )}
           <div className="ix-bar ix-toolbar">
+            <button
+              title="Back"
+              aria-label="Back"
+              disabled={!back.current.length}
+              onClick={() => travel(back.current, forward.current)}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <button
+              title="Forward"
+              aria-label="Forward"
+              disabled={!forward.current.length}
+              onClick={() => travel(forward.current, back.current)}
+            >
+              <ChevronRight size={16} />
+            </button>
             <button
               disabled={!folders.length}
               title="Up one folder"
@@ -926,6 +1186,7 @@ function Files({
             </button>
             <div
               className="ix-path"
+              onContextMenu={(e) => context(e)}
               ref={(el) => {
                 if (el) el.scrollLeft = el.scrollWidth;
               }}
@@ -995,7 +1256,9 @@ function Files({
             ) : error ? (
               <Feedback tone="error">{error}</Feedback>
             ) : !list ? (
-              <Feedback compact tone="progress">Reading folder…</Feedback>
+              <Feedback compact tone="progress">
+                Reading folder…
+              </Feedback>
             ) : !list.rows.length ? (
               <div className="ix-note">
                 {query || deleted ? "No matching entries in this folder." : "This folder is empty."}
@@ -1014,6 +1277,7 @@ function Files({
                 return (
                   <button
                     key={f.index}
+                    onContextMenu={(e) => context(e, f)}
                     className={"ix-row" + (f.deleted ? " ix-deleted" : "")}
                     aria-pressed={selected?.index === f.index}
                     aria-label={(f.kind === "folder" ? "Open folder " : "Inspect ") + f.name}
@@ -1091,11 +1355,15 @@ function Files({
 }
 
 export function ImageExplorer({
+  openLab,
+  labBusy,
   caseKey = "",
   initialSource,
   formatSize,
   onSource,
 }: {
+  openLab: (target: FolderTarget) => void;
+  labBusy: boolean;
   initialSource: string;
   caseKey?: string;
   formatSize: Size;
@@ -1181,7 +1449,9 @@ export function ImageExplorer({
       {!source && (
         <div className="ix-start">
           <h3>Open a disk image</h3>
-          <p>Browse folders, inspect deleted entries and preview file contents without importing the image.</p>
+          <p>
+            Browse folders, inspect deleted entries and preview file contents without importing the image.
+          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1193,7 +1463,10 @@ export function ImageExplorer({
               placeholder="Paste a disk image path"
               value={path}
               aria-invalid={!!error}
-              onChange={(e) => { setPath(e.target.value); setError(""); }}
+              onChange={(e) => {
+                setPath(e.target.value);
+                setError("");
+              }}
             />
             <button className="ix-action" type="button" onClick={() => void browse()}>
               <FolderOpen size={15} />
@@ -1203,28 +1476,49 @@ export function ImageExplorer({
               Open image
             </button>
           </form>
-          {error && <Feedback tone="error" onDismiss={() => setError("")}>{error}</Feedback>}
+          {error && (
+            <Feedback tone="error" onDismiss={() => setError("")}>
+              {error}
+            </Feedback>
+          )}
           <div className="ix-formats">
             <strong>Supported images</strong>
             <dl>
-              <div><dt>VMware</dt><dd>VMDK</dd></div>
-              <div><dt>Hyper-V</dt><dd>VHD, VHDX, AVHD, AVHDX</dd></div>
-              <div><dt>EnCase</dt><dd>E01, Ex01</dd></div>
-              <div><dt>Raw disk</dt><dd>DD, IMG, RAW</dd></div>
+              <div>
+                <dt>VMware</dt>
+                <dd>VMDK</dd>
+              </div>
+              <div>
+                <dt>Hyper-V</dt>
+                <dd>VHD, VHDX, AVHD, AVHDX</dd>
+              </div>
+              <div>
+                <dt>EnCase</dt>
+                <dd>E01, Ex01</dd>
+              </div>
+              <div>
+                <dt>Raw disk</dt>
+                <dd>DD, IMG, RAW</dd>
+              </div>
             </dl>
           </div>
           <Feedback compact tone="info">
-            {imageHint(path) || "For E01 and Ex01 images, open the first segment. Keep all parts in the same folder."}
+            {imageHint(path) ||
+              "For E01 and Ex01 images, open the first segment. Keep all parts in the same folder."}
           </Feedback>
         </div>
       )}
-      {source && error && <Feedback tone="error" onDismiss={() => setError("")}>{error}</Feedback>}
-      {source && !disk && (
-        <Feedback tone="progress">Opening {leaf(source)}…</Feedback>
+      {source && error && (
+        <Feedback tone="error" onDismiss={() => setError("")}>
+          {error}
+        </Feedback>
       )}
+      {source && !disk && <Feedback tone="progress">Opening {leaf(source)}…</Feedback>}
       {disk && (
         <div className="ix-panel">
           <Files
+            openLab={openLab}
+            labBusy={labBusy}
             key={session}
             source={source}
             caseKey={caseKey}

@@ -479,6 +479,7 @@ mod tests {
                 search: name.into(),
                 severity: "All".into(),
                 page: 0,
+                ..Default::default()
             };
             let page = serde_json::to_value(
                 crate::leads::detection_page(

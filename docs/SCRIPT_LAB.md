@@ -4,11 +4,31 @@ Open a case and choose **Tools → Script Lab**. The source bar starts with the 
 
 ## Set up once
 
-The Windows x64 release includes the runtime inside VampHunt.exe. On first use VampHunt extracts and verifies it under `%LOCALAPPDATA%\VampHunt\ScriptLab`. Each run verifies the files again. A missing or damaged copy is rebuilt locally from the executable. **Updates → Script Lab** shows its status. Use **Recheck** to verify it again.
+The Windows x64 release includes the runtime inside VampHunt.exe. On first use VampHunt extracts and verifies it under `%LOCALAPPDATA%\VampHunt\ScriptLab`. Each new VM verifies the files again. A missing or damaged copy is rebuilt locally from the executable. **Updates → Script Lab** shows its status. Use **Recheck** to verify it again.
 
 Enable CPU virtualization and **Windows Hypervisor Platform** if prompted, then restart Windows. A virtual workstation needs access to hardware virtualization from its host.
 
-PowerShell 7, Bash, Zsh and Python run in a fresh Linux VM. Each run has two virtual CPUs, 1.5 GiB of memory and a temporary working directory. The guest has no network adapter or shared Windows drives. Scripts can run functions, loops, pipelines and installed utilities. Windows-only modules, macOS system services, programs on the analyst PC and online package installation are unavailable. SQL uses a separate read-only case reader and works without the runtime.
+PowerShell 7, Bash, Zsh and Python run inside Linux. Each editor run or terminal session gets a fresh VM with two virtual CPUs, 1.5 GiB of memory and a temporary working directory. The guest has no network adapter or shared Windows drives. Scripts can run functions, loops, pipelines and installed utilities. Windows-only modules, macOS system services, programs on the analyst PC and online package installation are unavailable. SQL uses a separate read-only case reader and works without the runtime.
+
+## Use the terminal
+
+In **Image explorer**, right-click a folder or file and choose **Open folder
+in Script Lab**. The terminal opens at that folder, or the containing folder
+for a file. The VM starts when you submit your first command. Opening a
+folder does not run its contents.
+
+Choose **Terminal** to explore one folder or image volume. VampHunt checks the directory layout for an operating system and suggests a shell. Check the selected volume, **Evidence root** and drive before you start, especially for a collection from several hosts. You can change the shell, root or drive. Drive letters are local aliases. They may differ from the letters on the original system.
+
+| Evidence | Suggested shell | Try these commands on separate lines |
+| --- | --- | --- |
+| Windows | PowerShell | `cd C:\Windows\Temp` then `dir -Force` |
+| Linux | Bash | `cd /var/log` then `ls -la` |
+| macOS | Zsh | `cd /Users` then `ls -la` |
+
+- Press **Enter** to run a command and **Shift+Enter** to add another line. **Tab** suggests commands or literal file paths. Press **Tab** again to accept the selection.
+- Use the up and down arrows for recent commands. **Ctrl+L** clears the screen. **Ctrl+C** copies selected text or stops the current command when nothing is selected.
+- Your directory, functions and variables stay available between commands. **Reset session**, stopping a command, changing the source, mapping or shell, and switching back to **Editor** discard that session. Idle sessions close after 30 minutes. **History** keeps the submitted commands, including commands from a cleared screen.
+- A collection may contain only a few files. If a directory is missing, check the volume and root, then list the parent directory. A path in the image never falls back to your PC. For recorded process activity, use `Get-VHEvent` in PowerShell or `vh events` in Bash and Zsh.
 
 ## First search
 
@@ -23,11 +43,15 @@ PowerShell 7, Bash, Zsh and Python run in a fresh Linux VM. Each run has two vir
 
 The VM exposes the selected folder or volume at `/evidence` as read-only. VampHunt reads the live files on demand without importing the whole volume, booting the image or mounting it in Windows. The guest cannot send host file paths to the evidence reader. Keep the original media write-protected according to your acquisition procedure. An ordinary folder can still change outside VampHunt.
 
-Use the exact case of paths. The working directory `/work` is temporary and holds up to 384 MiB. Use the editor's **Save** and **Export CSV** controls for output you want to keep. A relative path such as `./note.txt` refers to the working directory. Select the evidence root explicitly.
+In PowerShell the selected Windows root appears as `C:\` by default. Recognized sibling drive folders such as `Host/C` and `Host/D` can provide additional drive letters. A drive alias works with PowerShell commands. Native Linux tools and .NET file APIs can require the underlying `/evidence` path. PowerShell resolves exact spelling first, then a unique case-insensitive match.
 
-The file view skips deleted entries, links, device files, sockets, named pipes and alternate streams. Use Image explorer to inspect those records. The reader reports deliberate exclusions separately from unreadable entries. Expand **Source coverage** or **Partial search** for the first eight examples of each. The full list of issues the reader encountered is stored in the case under `AUDIT/*.access.jsonl`. Each line has a status, a path under `/evidence` and a reason. The history entry includes the log name. Check for a warning if the case could not save the list.
+Bash and Zsh start at `/`. Use the original spelling of paths. The VM reserves `/bin`, `/sbin`, `/lib`, `/lib64`, `/usr`, `/dev`, `/proc`, `/sys`, `/run`, `/work` and `/evidence`. For a complete search of the selected volume, including directories masked by the tools, search `"$Evidence"`. Searching `/` can include runtime files. On macOS, missing `/var`, `/etc` and `/tmp` can resolve through `/private`.
 
-Collected folders use the analyst's Windows permissions. A script cannot elevate access to the host. For images, the reader accesses the selected filesystem directly, including readable system folders. Encrypted volumes require an accessible decrypted copy. Only visited directories and attempted reads contribute to the access log. A successful exit alone does not establish coverage.
+The editor uses the same mappings. Choose **Original VM paths** for older shell scripts that expect to start in `/work`. Python starts there automatically. Temporary output in `/work` can use up to 384 MiB and disappears when the VM exits. Use **Save** for scripts and **Export CSV** for results you want to keep.
+
+Mapped Bash and Zsh sessions can follow supported symbolic links within an image root. The file view skips host links, unsupported or out-of-root links, deleted entries, device files, sockets, named pipes and alternate streams. Use Image explorer to inspect those records. The reader reports deliberate exclusions separately from unreadable entries. Expand **Source coverage** or **Partial search** for the first eight examples of each. The full list of issues the reader encountered is stored in the case under `AUDIT/*.access.jsonl`. Each line has a status, a path under `/evidence` and a reason. The history entry includes the log name. Check for a warning if the case could not save the list.
+
+Collected folders use the analyst's Windows permissions. A script cannot elevate access to the host. For images, the reader accesses the selected filesystem directly, including readable system folders. Encrypted volumes require an accessible decrypted copy. Only visited directories and attempted reads contribute to the access log. The terminal caches directory listings, so check previous commands in the session for exclusions. Reset the session to refresh the view. A successful exit alone does not establish coverage.
 
 The guest uses UTC. File access and modification times reflect the selected source when available. The virtual file system uses the Unix epoch as a placeholder for missing or unrepresentable times, local FAT times and inode change times. Do not infer Windows creation or record change times from Linux file properties. Check original local dates in Image explorer. For NTFS use the MFT helper.
 
@@ -91,7 +115,7 @@ The EVTX reader returns event ID, provider, time, computer, record number and XM
 
 The VM includes `find`, `rg`, `grep`, `file`, `awk`, `sed`, `jq`, `sqlite3`, `sha256sum`, `plistutil`, `hivexml`, `hivexsh` and Python modules `Evtx`, `hivex` and `plistlib`. Search Linux text logs with `rg` or the **Search text** template. Use parsed events for systemd journals. For Apple preferences use `vh plist`. Search for filenames with `find`. Apple services such as Spotlight and live Windows providers are unavailable inside Linux.
 
-The editor warns about common unavailable commands in simple command positions. Commands chosen at runtime are resolved in the guest. Bash and Zsh start with `-e` and `pipefail`. PowerShell treats a nonzero native exit as an error by default. Handle expected statuses in your script. For instance, grep uses exit status 1 for an empty search. The following counts matching lines and still reports a read error or missing command.
+The editor warns about common unavailable commands in simple command positions. Commands chosen at runtime are resolved in the guest. In the editor, Bash and Zsh start with `-e` and `pipefail`. PowerShell treats a nonzero native exit as an error by default. Handle expected statuses in your script. For instance, grep uses exit status 1 for an empty search. The following counts matching lines and still reports a read error or missing command.
 
 ```bash
 { grep -hiF 'failed' "$Evidence/auth.log" || test $? -eq 1; } | wc -l
@@ -138,7 +162,7 @@ PowerShell objects and lines of JSON objects become a table. Mixed output appear
 - A script can contain up to 256 KiB of UTF-8 text. Open also accepts UTF-16 with a byte order mark. Line endings are normalized.
 - A script run has a 30-minute time limit. The reader bounds directory metadata and reports skipped or unreadable entries.
 - The VM captures up to 3 MB of standard output and 16 KB of diagnostics. A table shows up to 2,000 rows, 48 columns and roughly 2.5 MB. Check warnings before drawing conclusions.
-- **Save** and **Export CSV** create new files under OUTPUT. Save drafts before closing the case.
+- **Save** and **Export CSV** create new files under OUTPUT. Editor drafts are kept in the local profile for this case. Use **Save** to include a copy in a case backup.
 - AUDIT stores the submitted code, script hash, source selection, run time, status and result summary. The preview hash covers the captured result. History shows the latest 40 valid entries. Avoid putting secrets in scripts.
 
 ## Building the runtime

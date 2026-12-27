@@ -105,8 +105,9 @@ export function MatchedSource({ casePath, id }: { casePath: string; id: number }
               onClick={() => setOriginal(!original)}>Original times</button>
           )}
           <button type="button" disabled={!structured && !text} className="match-copy-all"
+            aria-label={copyLabel} title={copyLabel}
             onClick={() => void copy(structured ? detailsText(structured) : text)}>
-            <Copy size={14} />{copyLabel}
+            <Copy size={15} />
           </button>
         </div>
       )}

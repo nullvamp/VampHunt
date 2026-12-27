@@ -21,8 +21,9 @@ on the release page is for updating an existing installation.
 2. In **Evidence**, select a folder or disk image and choose **Import and discover**.
    VampHunt copies the files into the case, records SHA-256 hashes and looks
    for supported artifacts. You can use collections from different tools.
-3. In **Parser jobs**, run one parser or the whole batch. You can cancel a
-   job or review a failed job here.
+3. Choose **Parse discovered** in Evidence to process the batch. Open
+   **Parser jobs** to check progress, stop a job or retry failed inputs.
+   Expand a parser name to see each attempt and its event count.
 4. Use **Event explorer** to filter records and inspect the original parser
    output. Open **Connections** to see how the records relate to each other.
 5. To run detection rules, open **Rule matches** and select **Analyze evidence**.
@@ -33,6 +34,16 @@ on the release page is for updating an existing installation.
 
 The source collection is read only. VampHunt writes parser output, events,
 findings, reports and audit records inside the case folder.
+
+Use the button beside the VampHunt name to collapse the sidebar. Hover
+over an icon for its name and status. Select the button below the logo
+to expand the sidebar again.
+
+When you reopen the same case on this device, VampHunt checks the saved
+inventory, parser results and reports before restoring your last tab. The
+local profile can retain searches, graph positions, image locations, event
+selections and unfinished findings and scripts. Save important work in the
+case before moving to another PC. Drafts stay outside case backups.
 
 ### Disk images
 
@@ -66,6 +77,10 @@ case evidence. Select a volume, open a folder and click a file. Use the
 folder names above the list to go back. The filter searches the whole
 current folder, including entries on other pages.
 
+- Use the arrows to go back or forward. Right-click a row to copy the
+  full image path or open its folder in **Script Lab**.
+- In **Hex**, drag across bytes or Shift-click the end of a range, then
+  choose **Copy hex**. In **Text**, change the encoding if needed.
 - Drag the line above the preview to resize it. VampHunt remembers the
   height on this device. Double-click the line to reset it. With the
   divider focused, use the arrow keys to resize or Enter to reset.
@@ -395,8 +410,10 @@ inventory** on Evidence if you need to rebuild an older case's artifact list.
 Run PowerShell 7, Bash, Zsh or Python in a disposable Linux VM on Windows x64.
 The Windows release includes the runtime. Enable Windows Hypervisor Platform
 and CPU virtualization to run scripts. No guest installation is required.
-Read a collected folder or a volume inside a disk image, including before
-import. Read EVTX logs, registry hives and Apple property lists directly.
+Explore a collected folder or a disk image before import. The terminal
+keeps your working directory between commands. Use `cd C:\Windows\Temp`
+in PowerShell or `cd /var/log` in Bash when those folders exist.
+The editor runs each script in a fresh VM. Read EVTX logs, registry hives and Apple property lists directly.
 Case helpers expose parsed events, MFT timestamps, registry values,
 relationships and rule matches. Read-only SQL also works without the VM.
 See [Script Lab](docs/SCRIPT_LAB.md) for setup, examples and evidence handling.
@@ -407,6 +424,12 @@ See [Script Lab](docs/SCRIPT_LAB.md) for setup, examples and evidence handling.
 you open **Filters** and refresh after parsing. A broad text search may still
 need to scan the whole database. Use **Stop search** to keep the last page, or
 switch tabs to cancel the search. Neither action stops a parser.
+
+Click a column heading to sort all matching events. Drag the heading to
+move it or drag its edge to resize it. Right-click a value to copy it, keep
+only matching records or exclude them. Enter a page number and press Enter
+to jump. **UTC** starts at a time you choose. **CSV** exports all matching
+events in the displayed order, including columns hidden on screen.
 
 Use **A−**, **A+** or the slider above the event table to choose a text size
 from 12 to 18 px. Click the pixel value to reset to 14 px.
@@ -421,10 +444,18 @@ path. Use **Raw JSON** to inspect the engine output. Large records open
 in parts. Choose **Analyze evidence** to start a scan. You can switch tabs
 while it runs.
 
+Use the engine, source and review filters to narrow the list. Click a
+linked event count to see its records. **Add to finding** appends the
+match to your current draft. Check the supporting events before saving.
+Marking a match **False positive** records your decision in the case.
+It still appears in reports if its severity is included.
+
 **Connections** shows an initial grid while a background worker arranges the
 map. You can switch layouts, search for an entity or leave the tab while it
-loads. Zoom in to read individual labels. **Parser jobs** shows the current
-phase as the parser processes and verifies the evidence.
+loads. Select a node and choose **Focus on this branch** to see its direct
+neighbors. **View events** lists the records behind a supported link.
+**Search events** looks up the target when there is no direct record link.
+Choose **Show all** to return to the loaded map.
 
 ### HTML reports
 

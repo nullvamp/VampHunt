@@ -92,8 +92,7 @@ export function WorkflowNav({
       <div className="nav-section-label">
         Case flow
         <span className="workflow-count" aria-live="polite">
-          {count} / {stages.length}{" "}
-          <span className="workflow-sr">steps complete</span>
+          {count} / {stages.length} <span className="workflow-sr">steps complete</span>
         </span>
       </div>
       <div className="workflow-track">
@@ -126,6 +125,8 @@ export function WorkflowNav({
                 </span>
                 <button
                   className="workflow-card"
+                  title={label + " · " + status}
+                  aria-label={label + " · " + status}
                   type="button"
                   aria-current={selected === id ? "page" : undefined}
                   disabled={locked}
@@ -133,12 +134,7 @@ export function WorkflowNav({
                   aria-busy={loading || checking}
                   onClick={() => onSelect(id)}
                 >
-                  <Icon
-                    className="workflow-icon"
-                    size={18}
-                    strokeWidth={1.7}
-                    aria-hidden="true"
-                  />
+                  <Icon className="workflow-icon" size={18} strokeWidth={1.7} aria-hidden="true" />
                   <span className="workflow-copy">
                     <strong>{label}</strong>
                     <span>{status}</span>
@@ -146,15 +142,9 @@ export function WorkflowNav({
                   {locked ? (
                     <LockKeyhole size={13} aria-hidden="true" />
                   ) : loading || checking ? (
-                    <LoaderCircle
-                      className="workflow-loader"
-                      size={16}
-                      aria-hidden="true"
-                    />
+                    <LoaderCircle className="workflow-loader" size={16} aria-hidden="true" />
                   ) : (
-                    selected === id && (
-                      <ChevronRight size={15} aria-hidden="true" />
-                    )
+                    selected === id && <ChevronRight size={15} aria-hidden="true" />
                   )}
                 </button>
               </li>
@@ -162,10 +152,7 @@ export function WorkflowNav({
           })}
         </ol>
         <div className="workflow-rail" aria-hidden="true">
-          <span
-            className="workflow-fill"
-            style={{ transform: `scaleY(${reached / (stages.length - 1)})` }}
-          />
+          <span className="workflow-fill" style={{ transform: `scaleY(${reached / (stages.length - 1)})` }} />
           <span className="workflow-pulse" ref={pulse} />
         </div>
       </div>

@@ -321,6 +321,21 @@ int vh_browser_info(Browser *b, size_t index, BrowserInfo *out) {
     return 0;
 }
 
+// Return the recorded target text only. Never open the link or a host path.
+size_t vh_browser_link(Browser *b, size_t index, unsigned char *out, size_t capacity) {
+    if (!b->dir || !visible(tsk_fs_dir_get_name(b->dir, index))) return 0;
+    TSK_FS_FILE *f = tsk_fs_dir_get(b->dir, index);
+    if (!f) return 0;
+    size_t len = 0;
+    if (live_entry(f) && f->meta->type == TSK_FS_META_TYPE_LNK && f->meta->link) {
+        while (len < capacity && f->meta->link[len]) len++;
+        if (len < capacity) memcpy(out, f->meta->link, len);
+        else len = 0;
+    }
+    tsk_fs_file_close(f);
+    return len;
+}
+
 // Enumerate named $DATA only. Never return the data of a stale record.
 int vh_streams(Browser *b, size_t index, void *ctx,
     int (*stream)(void *, uint16_t, const char *, int64_t)) {

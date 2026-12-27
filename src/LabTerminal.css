@@ -1,0 +1,199 @@
+.sl .sl-modes {
+  margin-left: 12px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #0c0f15;
+}
+.sl .sl-modes button {
+  height: 26px;
+}
+.sl-mapping,
+.sl-mapping > label,
+.sl-offline,
+.sl-line-wait {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sl-mapping {
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 0 0 7px 7px;
+  border-top: 0;
+  background: #0e1118;
+}
+.sl-source:has(~ .sl-mapping) {
+  border-radius: 7px 7px 0 0;
+}
+.sl-mapping .sl-select {
+  max-width: 40%;
+}
+.sl-mapping select {
+  height: 26px;
+  font: 12px var(--vh-mono);
+}
+.sl-mapping input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.sl-mapping label:has(input) {
+  cursor: pointer;
+}
+.sl-terminal {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: #0d1016;
+}
+.sl-terminal-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 18px;
+  user-select: text;
+  scrollbar-gutter: stable;
+}
+.sl-turn {
+  padding: 4px 0 13px;
+}
+.sl-terminal-log pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #d5dbea;
+  font: 14px/1.6 var(--vh-mono);
+  margin: 0;
+  padding: 0;
+}
+.sl-turn pre:first-child {
+  margin-bottom: 5px;
+  color: #f0f3ff;
+}
+.sl-turn pre span,
+.sl-prompt {
+  color: #c2adff;
+}
+.sl-turn pre.sl-error {
+  color: #ffa7b3;
+}
+.sl-turn pre.sl-amber,
+.sl-command-hint {
+  color: #edc180;
+}
+.sl-command-hint {
+  padding: 6px 16px;
+  font-size: 12px;
+}
+.sl-command {
+  display: flex;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  border-left: 2px solid transparent;
+  padding: 3px 12px;
+  align-items: flex-start;
+}
+.sl-command:focus-within {
+  border-left-color: #ad96f4;
+}
+.sl-command > button {
+  margin-top: 10px;
+  margin-bottom: 10px;
+}
+.sl-prompt {
+  white-space: pre;
+  max-width: 41%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 14px/1.75 var(--vh-mono);
+  padding-top: 14px;
+}
+.sl-command .sl-editor {
+  min-width: 0;
+  height: auto;
+}
+.sl-command .cm-editor .cm-line {
+  padding-inline: 2px;
+}
+.sl-command .cm-editor .cm-scroller {
+  max-height: 145px;
+}
+.sl-command .cm-editor .cm-content {
+  min-height: 50px;
+}
+.sl-terminal .sl-status {
+  background: #121620;
+}
+.sl-terminal .sl-status button {
+  color: #b6c0d3;
+  background: transparent;
+  border-color: transparent;
+  height: 26px;
+  font-size: 12px;
+}
+.sl-terminal .sl-status button:hover {
+  background: #222938;
+}
+.sl .cm-content,
+.sl pre,
+.sl .sl-selected,
+.sl .sl-prompt {
+  user-select: text;
+}
+.sl .sl-terminal-log ::selection,
+.sl .sl-prompt::selection {
+  background: #5b4686;
+  color: white;
+}
+@media (max-width: 1180px) {
+  .sl .sl-modes {
+    margin-left: 2px;
+  }
+  .sl .sl-top {
+    gap: 5px;
+  }
+  .sl-top button {
+    padding-inline: 7px;
+  }
+  .sl .sl-offline {
+    font-size: 11px;
+  }
+  .sl-mapping .sl-select {
+    max-width: 29%;
+  }
+}
+@media (max-width: 1100px) {
+  .sl .sl-lock,
+  .sl .sl-offline {
+    font-size: 0;
+    gap: 0;
+  }
+  .sl .sl-lock,
+  .sl-runtime-paths {
+    display: none;
+  }
+  .sl-terminal .sl-status > span:last-child {
+    font-size: 11px;
+  }
+}
+
+body .sl-completions.cm-tooltip {
+  color: #dde4f4;
+  font: 13px/1.6 var(--vh-mono);
+  background: #171c26;
+  border: 1px solid #41495d;
+  border-radius: 5px;
+  overflow: hidden;
+}
+body .sl-completions.cm-tooltip-autocomplete > ul {
+  max-height: 150px;
+}
+body .sl-completions.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: #493969;
+  color: #faf8ff;
+}

@@ -34,6 +34,7 @@ pub(super) fn record(job: &Job, started: String, duration: Duration, reply: &Res
         "diagnostics":result.and_then(|v|v.get("diagnostics")),
         "time_notice":result.and_then(|v|v.get("time_notice")),
         "code": job.code,
+        "mount":job.mount, "terminal":job.terminal, "cwd":result.and_then(|v|v.get("cwd")),
         "sha256": format!("{:x}", Sha256::digest(job.code.as_bytes())),
         "started": started,
         "elapsed": duration.as_millis(),

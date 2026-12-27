@@ -45,6 +45,9 @@ command!(findings::list_findings(case_path: String) -> Vec<findings::Finding>);
 command!(findings::create_finding(case_path: String, title: String, severity: String, notes: String, event_ids: Vec<i64>) -> i64);
 command!(findings::update_finding_status(case_path: String, id: i64, status: String) -> ());
 command!(reports::generate_html_report(case_path: String, excluded_finding_ids: Vec<i64>, excluded_lead_ids: Vec<i64>, lead_severities: Option<Vec<String>>) -> String);
+command!(reports::export_filtered_csv(case_path: String,filter:investigation::EventFilter) -> String);
+command!(leads::review_lead(case_path: String,lead_id:i64,status:String) -> ());
+command!(leads::linked_events(case_path:String,lead_id:i64) -> Vec<i64>);
 command!(reports::export_timeline_csv(case_path: String) -> String);
 command!(reports::list_generated_reports(case_path: String) -> Vec<reports::GeneratedReport>);
 

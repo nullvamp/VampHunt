@@ -63,7 +63,13 @@ test("each built-in template runs in the compiled reader", { concurrency: 2 }, a
     for (const template of templates(language)) {
       checks.push(
         t.test(language + " / " + template.title, async () => {
-          const result = await query({ case: base, source, volume: null, language, code: template.code });
+          const mount = shell || language === "powershell" ? {
+            root: "",
+            drive: "C",
+            system: { bash: "Linux", zsh: "macOS", powershell: "Windows" }[language],
+            siblings: {},
+          } : null;
+          const result = await query({ case: base, source, volume: null, language, mount, code: template.code });
           assert.equal(result.skipped, 0);
           if (template.title === "Read a file") assert.deepEqual(result.rows, [["test"]]);
           if (template.title === "Count files")
